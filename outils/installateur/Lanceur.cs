@@ -121,7 +121,16 @@ static class Lanceur
             }
         foreach (var d in new[] { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.Programs) })
         {
-            try { File.Delete(Path.Combine(d, NOM + ".lnk")); } catch { }
+            // seulement nos raccourcis : un raccourci du même nom qui pointe ailleurs (autre copie de l'application) est laissé en place
+            try
+            {
+                string lnk = Path.Combine(d, NOM + ".lnk");
+                if (!File.Exists(lnk)) continue;
+                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                string cible = shell.CreateShortcut(lnk).TargetPath;
+                if (cible.StartsWith(dossier, StringComparison.OrdinalIgnoreCase)) File.Delete(lnk);
+            }
+            catch { }
         }
         try { Registry.CurrentUser.DeleteSubKeyTree(CLE, false); } catch { }
         // le programme ne peut pas s'effacer lui-même : une commande différée s'en charge
