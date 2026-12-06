@@ -1,0 +1,409 @@
+// Serveur local de la carte des Karellis : fichiers statiques, tuiles de l'ortho, altitudes (MNT 1 m).
+// Aucune dépendance. Lancement : node serveur.js   puis http://localhost:8140
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = parseInt(process.env.PORT || '8140', 10);
+const RACINE = __dirname;
+const PUBLIC = path.join(RACINE, 'public');
+const TUILES = path.join(RACINE, 'donnees', 'tuiles');
+
+// ---------- MNT ----------
+const mnt = JSON.parse(fs.readFileSync(path.join(RACINE, 'donnees', 'mnt.json'), 'utf8'));
+const brut = fs.readFileSync(path.join(RACINE, 'donnees', 'mnt.bin'));
+const Z = new Float32Array(brut.buffer, brut.byteOffset, brut.length / 4);
+
+function cellule(c, r) {
+  if (c < 0 || r < 0 || c >= mnt.ncols || r >= mnt.nrows) return NaN;
+  return Z[r * mnt.ncols + c];
+}
+
+// Altitude interpolée (bilinéaire) en Lambert 93 ; null hors couverture.
+function altitude(x, y) {
+  const fc = x - mnt.xOuest, fr = mnt.yNord - y;
+  const c = Math.floor(fc), r = Math.floor(fr);
+  const tx = fc - c, ty = fr - r;
+  const v = [cellule(c, r), cellule(c + 1, r), cellule(c, r + 1), cellule(c + 1, r + 1)];
+  const w = [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty];
+  let s = 0, sw = 0;
+  for (let i = 0; i < 4; i++) if (!Number.isNaN(v[i]) && w[i] > 0) { s += v[i] * w[i]; sw += w[i]; }
+  // on exige que l'essentiel du poids repose sur des cellules renseignées
+  return sw > 0.5 ? s / sw : null;
+}
+
+// Éclairement d'un point (0 = à l'ombre du relief, 1 = au soleil) : on remonte vers le soleil
+// (dx, dy : direction horizontale du soleil ; pente : tangente de sa hauteur).
+function eclaire(x, y, z0, dx, dy, pente) {
+  let exces = -Infinity;
+  for (let t = 1.5; ; t = t * 1.02 + 1) {
+    const rayon = z0 + 0.3 + t * pente;
+    if (rayon > mnt.zmax) break;
+    const cc = Math.round(x + dx * t - mnt.xOuest), rr = Math.round(mnt.yNord - (y + dy * t));
+    if (cc < 0 || rr < 0 || cc >= mnt.ncols || rr >= mnt.nrows) break;
+    const v = Z[rr * mnt.ncols + cc];
+    if (v !== v) continue;
+    if (v - rayon > exces) { exces = v - rayon; if (exces > 0.5) break; }
+  }
+  return Math.min(1, Math.max(0, 0.5 - exces));          // bord adouci sur ±0,5 m
+}
+
+// Grille d'analyse commune (même définition que /api/relief)
+function grilleDe(q) {
+  const xmin = +q.xmin, ymin = +q.ymin, xmax = +q.xmax, ymax = +q.ymax;
+  const n = Math.min(700, Math.max(16, +q.n || 400));
+  if (![xmin, ymin, xmax, ymax].every(isFinite) || xmax <= xmin || ymax <= ymin) return null;
+  const pas = Math.max(mnt.pas, Math.max(xmax - xmin, ymax - ymin) / n);
+  return { xmin, ymax, pas, cols: Math.floor((xmax - xmin) / pas) + 1, rows: Math.floor((ymax - ymin) / pas) + 1 };
+}
+function lireCorps(req, max, suite) {
+  const morceaux = []; let taille = 0;
+  req.on('data', d => { taille += d.length; if (taille > max) req.destroy(); else morceaux.push(d); });
+  req.on('end', () => suite(Buffer.concat(morceaux).toString('utf8')));
+}
+const PROJET = path.join(RACINE, 'donnees', 'projet.json');
+
+function dansPolygone(x, y, p) {
+  let dedans = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const xi = p[i][0], yi = p[i][1], xj = p[j][0], yj = p[j][1];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) dedans = !dedans;
+  }
+  return dedans;
+}
+
+// Terrassement : compare le terrain (MNT) à la surface du projet, maille par maille.
+// Plateforme du projet : bande de largeur donnée autour de l'axe (piste) ou intérieur du contour (plateforme).
+// Au-delà du bord, un talus rejoint le terrain : pente « td » en déblai, « tr » en remblai (mètres horizontaux par mètre de hauteur).
+function terrasser(q) {
+  const pts = q.pts, piste = q.type === 'piste';
+  if (!Array.isArray(pts) || pts.length < (piste ? 2 : 3) || pts.length > 500 || !pts.every(p => Array.isArray(p) && isFinite(p[0]) && isFinite(p[1]))) return { erreur: 'tracé invalide' };
+  const demi = piste ? Math.min(100, Math.max(0.5, +q.largeur / 2 || 10)) : 0;
+  const td = Math.min(10, Math.max(0, +q.talusDeblai || 0)), tr = Math.min(10, Math.max(0, +q.talusRemblai || 0));
+  let alt;
+  if (piste) { alt = (q.altitudes || []).map(Number); if (alt.length !== pts.length || !alt.every(isFinite)) return { erreur: 'altitudes du projet manquantes' }; }
+  else { if (!isFinite(+q.altitude)) return { erreur: 'altitude du projet manquante' }; alt = [+q.altitude]; }
+  const MARGE = 80;                                                   // largeur maximale des talus prise en compte (m)
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  for (const p of pts) { xmin = Math.min(xmin, p[0]); xmax = Math.max(xmax, p[0]); ymin = Math.min(ymin, p[1]); ymax = Math.max(ymax, p[1]); }
+  xmin = Math.floor(xmin - demi - MARGE); ymin = Math.floor(ymin - demi - MARGE); xmax = Math.ceil(xmax + demi + MARGE); ymax = Math.ceil(ymax + demi + MARGE);
+  const pas = Math.max(1, Math.ceil(Math.sqrt((xmax - xmin) * (ymax - ymin) / 1.5e6)));     // 1 m, davantage pour un très grand projet
+  const cols = Math.ceil((xmax - xmin) / pas), rows = Math.ceil((ymax - ymin) / pas), N = cols * rows;
+  const n = pts.length, segs = piste ? n - 1 : n;
+
+  // 1. Pour chaque maille : terrain, distance au bord de la plateforme (0 dessus), altitude du projet sans décalage
+  const zt = new Float32Array(N), dh = new Float32Array(N), zp = new Float32Array(N);
+  let horsMnt = 0;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const x = xmin + (c + 0.5) * pas, y = ymax - (r + 0.5) * pas, i = r * cols + c;
+    let meilleur = Infinity, zproj = alt[0], dehors = 0;
+    for (let k = 0; k < segs; k++) {
+      const A = pts[k], B = pts[(k + 1) % n], ux = B[0] - A[0], uy = B[1] - A[1], L2 = ux * ux + uy * uy;
+      const t0 = L2 ? ((x - A[0]) * ux + (y - A[1]) * uy) / L2 : 0, t = Math.max(0, Math.min(1, t0));
+      const d = Math.hypot(x - A[0] - ux * t, y - A[1] - uy * t);
+      if (d < meilleur) {
+        meilleur = d;
+        if (piste) {
+          zproj = alt[k] + (alt[k + 1] - alt[k]) * t;
+          // au-delà des extrémités de l'axe : pas de plateforme, seulement le talus de raccordement
+          const L = Math.sqrt(L2), long = (k === 0 && t0 < 0) ? -t0 * L : (k === segs - 1 && t0 > 1) ? (t0 - 1) * L : 0;
+          dehors = long > 0 ? Math.hypot(Math.max(0, Math.sqrt(Math.max(0, d * d - long * long)) - demi), long) : Math.max(0, d - demi);
+        }
+      }
+    }
+    if (!piste) dehors = dansPolygone(x, y, pts) ? 0 : meilleur;
+    const z = dehors > MARGE ? null : altitude(x, y);
+    if (z === null) { zt[i] = NaN; if (dehors === 0) horsMnt++; } else zt[i] = z;
+    dh[i] = dehors; zp[i] = zproj;
+  }
+
+  // 2. Bilan pour un décalage vertical donné du projet
+  function bilan(dz, grille) {
+    let deblai = 0, remblai = 0, sPlate = 0, sDeblai = 0, sRemblai = 0, hDeblai = 0, hRemblai = 0, tronque = false;
+    for (let i = 0; i < N; i++) {
+      const t = zt[i];
+      if (grille) grille[i] = NaN;
+      if (Number.isNaN(t)) continue;
+      const d = dh[i], p = zp[i] + dz;
+      let e;                                                  // terrain − projet
+      if (d === 0) { e = t - p; sPlate++; }
+      else if (t > p) { if (!td) continue; e = t - (p + d / td); if (e <= 0) continue; if (d > MARGE - pas) tronque = true; }
+      else { if (!tr) continue; e = t - (p - d / tr); if (e >= 0) continue; if (d > MARGE - pas) tronque = true; }
+      if (e > 0) { deblai += e; sDeblai++; if (e > hDeblai) hDeblai = e; } else if (e < 0) { remblai -= e; sRemblai++; if (-e > hRemblai) hRemblai = -e; }
+      if (grille) grille[i] = e;
+    }
+    const m2 = pas * pas;
+    return { deblai: deblai * m2, remblai: remblai * m2, surfacePlateforme: sPlate * m2, surfaceDeblai: sDeblai * m2, surfaceRemblai: sRemblai * m2,
+      hauteurDeblai: hDeblai, hauteurRemblai: hRemblai, tronque };
+  }
+  let dz = 0;
+  if (q.equilibre) {
+    // décalage vertical qui équilibre déblais (foisonnés) et remblais : le bilan décroît quand le projet monte
+    const f = Math.min(3, Math.max(0.5, +q.foisonnement || 1));
+    let bas = -60, haut = 60;
+    for (let k = 0; k < 28; k++) { dz = (bas + haut) / 2; const b = bilan(dz); if (b.deblai * f > b.remblai) bas = dz; else haut = dz; }
+    dz = Math.round((bas + haut) / 2 * 100) / 100;
+  }
+  const grille = new Float32Array(N), R = bilan(dz, grille);
+  return Object.assign(R, { decalage: dz, pas, cols, rows, xmin, ymax, horsMnt: horsMnt * pas * pas, grille });
+}
+
+function mesurer(points, ferme) {
+  const res = { altitudes: points.map(p => altitude(p[0], p[1])) };
+  const segs = points.length - (ferme ? 0 : 1);
+  let d2 = 0, d3 = 0, pos = 0, neg = 0, complet = true;
+  for (let i = 0; i < segs; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    d2 += L;
+    const n = Math.max(1, Math.ceil(L));          // un échantillon par mètre environ
+    let zp = altitude(a[0], a[1]);
+    for (let k = 1; k <= n; k++) {
+      const t = k / n;
+      const z = altitude(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+      const pas = L / n;
+      if (z === null || zp === null) { complet = false; d3 += pas; }
+      else {
+        const dz = z - zp;
+        d3 += Math.hypot(pas, dz);
+        if (dz > 0) pos += dz; else neg -= dz;
+      }
+      zp = z;
+    }
+  }
+  res.distance = d2; res.distanceTerrain = d3; res.denivelePos = pos; res.deniveleNeg = neg;
+  res.profilComplet = complet;
+
+  if (ferme && points.length >= 3) {
+    let a2 = 0;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++)
+      a2 += points[j][0] * points[i][1] - points[i][0] * points[j][1];
+    res.surface = Math.abs(a2) / 2;
+    // Surface suivant le terrain : facteur de pente moyen des cellules du MNT situées dans le polygone.
+    let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+    for (const p of points) { xmin = Math.min(xmin, p[0]); xmax = Math.max(xmax, p[0]); ymin = Math.min(ymin, p[1]); ymax = Math.max(ymax, p[1]); }
+    const c0 = Math.max(1, Math.ceil(xmin - mnt.xOuest)), c1 = Math.min(mnt.ncols - 2, Math.floor(xmax - mnt.xOuest));
+    const r0 = Math.max(1, Math.ceil(mnt.yNord - ymax)), r1 = Math.min(mnt.nrows - 2, Math.floor(mnt.yNord - ymin));
+    let n = 0, dedans = 0, somme = 0, zmin = Infinity, zmax = -Infinity, zsum = 0;
+    for (let r = r0; r <= r1; r++) {
+      const y = mnt.yNord - r;
+      for (let c = c0; c <= c1; c++) {
+        if (!dansPolygone(mnt.xOuest + c, y, points)) continue;
+        dedans++;
+        const z = cellule(c, r), e = cellule(c + 1, r), o = cellule(c - 1, r), nn = cellule(c, r - 1), s = cellule(c, r + 1);
+        if (Number.isNaN(z + e + o + nn + s)) continue;
+        const gx = (e - o) / 2, gy = (nn - s) / 2;
+        somme += Math.sqrt(1 + gx * gx + gy * gy);
+        zsum += z; if (z < zmin) zmin = z; if (z > zmax) zmax = z;
+        n++;
+      }
+    }
+    // couverture = part de la surface du polygone réellement couverte par le MNT
+    res.couvertureMnt = res.surface > 0 ? Math.min(1, n / res.surface) : 0;
+    if (n > 0 && res.couvertureMnt > 0.9) {
+      res.surfaceTerrain = res.surface * (somme / n);
+      res.altMin = zmin; res.altMax = zmax; res.altMoy = zsum / n;
+      res.penteMoy = Math.acos(n / somme) * 180 / Math.PI;
+    }
+  }
+  return res;
+}
+
+// ---------- HTTP ----------
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.svg': 'image/svg+xml' };
+
+function envoyerFichier(res, base, rel, cache) {
+  const f = path.normalize(path.join(base, rel));
+  if (!f.startsWith(base + path.sep)) { res.writeHead(403); return res.end(); }
+  fs.readFile(f, (err, data) => {
+    if (err) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream', 'Cache-Control': cache });
+    res.end(data);
+  });
+}
+function json(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(obj));
+}
+
+http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const chemin = decodeURIComponent(url.pathname);
+
+  if (chemin === '/api/altitude') {
+    const x = parseFloat(url.searchParams.get('x')), y = parseFloat(url.searchParams.get('y'));
+    if (!isFinite(x) || !isFinite(y)) return json(res, 400, { erreur: 'x et y requis' });
+    return json(res, 200, { x, y, altitude: altitude(x, y) });
+  }
+  if (chemin === '/api/relief') {
+    // Grille d'altitudes rééchantillonnée sur une emprise, pour la vue 3D (Float32, ligne nord en premier, NaN hors MNT)
+    const q = k => parseFloat(url.searchParams.get(k));
+    const xmin = q('xmin'), ymin = q('ymin'), xmax = q('xmax'), ymax = q('ymax');
+    const n = Math.min(700, Math.max(16, q('n') || 400));
+    if (![xmin, ymin, xmax, ymax].every(isFinite) || xmax <= xmin || ymax <= ymin) return json(res, 400, { erreur: 'emprise invalide' });
+    const pas = Math.max(mnt.pas, Math.max(xmax - xmin, ymax - ymin) / n);
+    const cols = Math.floor((xmax - xmin) / pas) + 1, rows = Math.floor((ymax - ymin) / pas) + 1;
+    const g = new Float32Array(cols * rows);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const z = altitude(xmin + c * pas, ymax - r * pas);
+      g[r * cols + c] = z === null ? NaN : z;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'X-Cols': cols, 'X-Rows': rows, 'X-Pas': pas });
+    return res.end(Buffer.from(g.buffer));
+  }
+  if (chemin === '/api/projet') {
+    // Mesures, notes et calques enregistrés (un seul fichier, réécrit à chaque modification)
+    if (req.method === 'GET') return fs.readFile(PROJET, 'utf8', (e, d) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(e ? '{}' : d); });
+    if (req.method === 'PUT') return lireCorps(req, 100e6, corps => {
+      try { JSON.parse(corps); fs.writeFileSync(PROJET + '.tmp', corps); fs.renameSync(PROJET + '.tmp', PROJET); json(res, 200, { ok: true }); }
+      catch (e) { json(res, 400, { erreur: e.message }); }
+    });
+  }
+  if (chemin === '/api/terrassement' && req.method === 'POST') {
+    // Volumes de déblai et de remblai d'un projet : piste (axe + largeur + altitudes aux sommets) ou plateforme (contour + altitude).
+    // Réponse : Float32 des écarts terrain − projet (m, > 0 = déblai, NaN = non touché), résultats dans l'en-tête X-Resultat.
+    return lireCorps(req, 2e6, corps => {
+      let q; try { q = JSON.parse(corps); } catch (e) { return json(res, 400, { erreur: 'JSON invalide' }); }
+      const r = terrasser(q);
+      if (r.erreur) return json(res, 400, r);
+      const g = r.grille; delete r.grille;
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'X-Resultat': JSON.stringify(r) });
+      res.end(Buffer.from(g.buffer));
+    });
+  }
+  if (chemin === '/api/ensoleillement' && req.method === 'POST') {
+    // Pour une série de positions du soleil (une par pas de temps) : durée d'ensoleillement de chaque nœud et
+    // « heures équivalentes plein soleil », pondérées par le cosinus de l'angle entre les rayons et la normale au terrain.
+    return lireCorps(req, 1e6, corps => {
+      try {
+        const q = JSON.parse(corps), G = grilleDe(q);
+        if (!G || !Array.isArray(q.soleils) || q.soleils.length > 400) throw new Error('paramètres invalides');
+        const dt = (+q.pasMinutes || 60) / 60, N = G.cols * G.rows;
+        const heures = new Float32Array(N), energie = new Float32Array(N), zs = new Float32Array(N), nx = new Float32Array(N), ny = new Float32Array(N), nz = new Float32Array(N);
+        const d = Math.max(2, G.pas);
+        for (let r = 0; r < G.rows; r++) for (let c = 0; c < G.cols; c++) {
+          const i = r * G.cols + c, x = G.xmin + c * G.pas, y = G.ymax - r * G.pas, z = altitude(x, y);
+          if (z === null) { zs[i] = NaN; heures[i] = NaN; energie[i] = NaN; continue; }
+          zs[i] = z;
+          const e = altitude(x + d, y), o = altitude(x - d, y), n = altitude(x, y + d), s = altitude(x, y - d);
+          const gx = e !== null && o !== null ? (e - o) / (2 * d) : 0, gy = n !== null && s !== null ? (n - s) / (2 * d) : 0;
+          const k = 1 / Math.sqrt(gx * gx + gy * gy + 1);
+          nx[i] = -gx * k; ny[i] = -gy * k; nz[i] = k;                    // normale au terrain (est, nord, haut)
+        }
+        for (const [az, el] of q.soleils) {
+          if (!(el > 0)) continue;
+          const a = az * Math.PI / 180, h = el * Math.PI / 180;
+          const dx = Math.sin(a), dy = Math.cos(a), pente = Math.tan(h), sx = dx * Math.cos(h), sy = dy * Math.cos(h), sz = Math.sin(h);
+          for (let r = 0; r < G.rows; r++) for (let c = 0; c < G.cols; c++) {
+            const i = r * G.cols + c;
+            if (zs[i] !== zs[i]) continue;
+            const inc = nx[i] * sx + ny[i] * sy + nz[i] * sz;             // cosinus de l'angle d'incidence
+            if (inc <= 0) continue;                                       // versant tourné à l'opposé du soleil
+            const lum = eclaire(G.xmin + c * G.pas, G.ymax - r * G.pas, zs[i], dx, dy, pente);
+            heures[i] += lum * dt; energie[i] += lum * inc * dt;
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'X-Cols': G.cols, 'X-Rows': G.rows, 'X-Pas': G.pas });
+        res.end(Buffer.concat([Buffer.from(heures.buffer), Buffer.from(energie.buffer)]));
+      } catch (e) { json(res, 400, { erreur: e.message }); }
+    });
+  }
+  if (chemin === '/api/visibilite') {
+    // Zones visibles depuis un observateur (ox, oy, hauteur oh au-dessus du sol) : 1 = visible, 0 = masqué, 2 = hors MNT
+    const q = Object.fromEntries(url.searchParams), G = grilleDe(q);
+    const ox = +q.ox, oy = +q.oy, oh = isFinite(+q.oh) ? +q.oh : 1.7, ch = isFinite(+q.ch) ? +q.ch : 0;
+    const zo0 = isFinite(ox) && isFinite(oy) ? altitude(ox, oy) : null;
+    if (!G || zo0 === null) return json(res, 400, { erreur: 'observateur hors du MNT ou paramètres invalides' });
+    const zo = zo0 + oh, g = new Uint8Array(G.cols * G.rows);
+    for (let r = 0; r < G.rows; r++) for (let c = 0; c < G.cols; c++) {
+      const x = G.xmin + c * G.pas, y = G.ymax - r * G.pas, zt0 = altitude(x, y);
+      if (zt0 === null) { g[r * G.cols + c] = 2; continue; }
+      const zt = zt0 + ch, D = Math.hypot(x - ox, y - oy), n = Math.min(800, Math.ceil(D / mnt.pas));
+      let vu = 1;
+      for (let k = 2; k < n - 1; k++) {
+        const f = k / n, cc = Math.round(ox + (x - ox) * f - mnt.xOuest), rr = Math.round(mnt.yNord - (oy + (y - oy) * f));
+        const v = Z[rr * mnt.ncols + cc];
+        if (v === v && v > zo + (zt - zo) * f + 0.3) { vu = 0; break; }
+      }
+      g[r * G.cols + c] = vu;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'X-Cols': G.cols, 'X-Rows': G.rows, 'X-Pas': G.pas, 'X-Zobs': zo0 });
+    return res.end(Buffer.from(g.buffer));
+  }
+  if (chemin === '/api/ombres') {
+    // Ombres portées par le relief pour une position du soleil (azimut grille en degrés depuis le nord, hauteur en degrés).
+    // Même grille que /api/relief ; un octet par nœud : 255 = au soleil, 0 = à l'ombre.
+    const q = k => parseFloat(url.searchParams.get(k));
+    const xmin = q('xmin'), ymin = q('ymin'), xmax = q('xmax'), ymax = q('ymax'), az = q('az'), el = q('el');
+    const n = Math.min(700, Math.max(16, q('n') || 400));
+    if (![xmin, ymin, xmax, ymax, az, el].every(isFinite) || xmax <= xmin || ymax <= ymin) return json(res, 400, { erreur: 'paramètres invalides' });
+    const pas = Math.max(mnt.pas, Math.max(xmax - xmin, ymax - ymin) / n);
+    const cols = Math.floor((xmax - xmin) / pas) + 1, rows = Math.floor((ymax - ymin) / pas) + 1;
+    const g = new Uint8Array(cols * rows);
+    if (el > 0) {
+      const dx = Math.sin(az * Math.PI / 180), dy = Math.cos(az * Math.PI / 180), pente = Math.tan(el * Math.PI / 180);
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+        const x = xmin + c * pas, y = ymax - r * pas, z0 = altitude(x, y);
+        if (z0 === null) { g[r * cols + c] = 255; continue; }
+        let exces = -Infinity;
+        // on remonte vers le soleil : le point est à l'ombre si le terrain dépasse le rayon
+        for (let t = 1.5; ; t = t * 1.02 + 1) {
+          const rayon = z0 + 0.3 + t * pente;
+          if (rayon > mnt.zmax) break;
+          const cc = Math.round(x + dx * t - mnt.xOuest), rr = Math.round(mnt.yNord - (y + dy * t));
+          if (cc < 0 || rr < 0 || cc >= mnt.ncols || rr >= mnt.nrows) break;
+          const v = Z[rr * mnt.ncols + cc];
+          if (v !== v) continue;
+          if (v - rayon > exces) { exces = v - rayon; if (exces > 0.5) break; }
+        }
+        g[r * cols + c] = Math.round(255 * Math.min(1, Math.max(0, 0.5 - exces)));   // bord adouci sur ±0,5 m
+      }
+    }
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'X-Cols': cols, 'X-Rows': rows, 'X-Pas': pas });
+    return res.end(Buffer.from(g.buffer));
+  }
+  if (chemin === '/api/profil' && req.method === 'POST') {
+    // Profil en long : altitudes échantillonnées le long du tracé (pas d'environ 1 m, 2000 points au plus)
+    let corps = '';
+    req.on('data', d => { corps += d; if (corps.length > 1e6) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const { points } = JSON.parse(corps);
+        if (!Array.isArray(points) || points.length < 2 || points.length > 5000 ||
+            !points.every(p => Array.isArray(p) && isFinite(p[0]) && isFinite(p[1]))) throw new Error('points invalides');
+        let total = 0;
+        for (let i = 1; i < points.length; i++) total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+        const pas = Math.max(mnt.pas, total / 2000);
+        const d = [0], z = [altitude(points[0][0], points[0][1])], x = [points[0][0]], y = [points[0][1]], sommets = [0];
+        let cumul = 0;
+        for (let i = 1; i < points.length; i++) {
+          const A = points[i - 1], B = points[i], L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+          const n = Math.max(1, Math.round(L / pas));
+          for (let k = 1; k <= n; k++) {
+            const t = k / n, px = A[0] + (B[0] - A[0]) * t, py = A[1] + (B[1] - A[1]) * t;
+            d.push(cumul + L * t); z.push(altitude(px, py)); x.push(px); y.push(py);
+          }
+          cumul += L; sommets.push(cumul);
+        }
+        json(res, 200, { d, z, x, y, sommets, total });
+      } catch (e) { json(res, 400, { erreur: e.message }); }
+    });
+    return;
+  }
+  if (chemin === '/api/mesure' && req.method === 'POST') {
+    let corps = '';
+    req.on('data', d => { corps += d; if (corps.length > 1e6) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const { points, ferme } = JSON.parse(corps);
+        if (!Array.isArray(points) || points.length < 1 || points.length > 5000 ||
+            !points.every(p => Array.isArray(p) && isFinite(p[0]) && isFinite(p[1]))) throw new Error('points invalides');
+        json(res, 200, mesurer(points, !!ferme));
+      } catch (e) { json(res, 400, { erreur: e.message }); }
+    });
+    return;
+  }
+  if (chemin.startsWith('/tuiles/')) return envoyerFichier(res, TUILES, chemin.slice(8), 'public, max-age=86400');
+  envoyerFichier(res, PUBLIC, chemin === '/' ? 'index.html' : chemin.slice(1), 'no-cache');
+}).listen(PORT, '127.0.0.1', () => console.log('Carte Karellis : http://localhost:' + PORT));

@@ -1,0 +1,429 @@
+// Vue 3D : relief du MNT habillé de l'ortho, pour la zone visible sur la carte.
+// Navigation « comme sur la carte » : glisser = déplacer, clic droit = pivoter/incliner, molette = zoom sur le pointeur.
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/OrbitControls.js';
+import { Line2 } from './vendor/lines/Line2.js';
+import { LineGeometry } from './vendor/lines/LineGeometry.js';
+import { LineMaterial } from './vendor/lines/LineMaterial.js';
+import { LineSegments2 } from './vendor/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from './vendor/lines/LineSegmentsGeometry.js';
+
+const el = document.getElementById('vue3d');
+const elEtat = document.getElementById('v3dEtat'), elInfo = document.getElementById('v3dInfo');
+const elExag = document.getElementById('v3dExag'), elExagVal = document.getElementById('v3dExagVal');
+const elAiguille = document.getElementById('v3dAiguille');
+const nf = (v, d) => v.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
+
+let rendu, scene, camera, controles, maillage, zBase = 0, centre = null, vueInitiale = null, demande = 0;
+let grille = null;            // { b, cols, rows, pas, z } : pour connaître la hauteur du sol sans lancer de rayon
+let portee = 1, anim = null, boucle = 0;
+const INCL_MAX = Math.PI / 2 - 0.04;      // ne pas passer sous l'horizon
+
+function initialiser() {
+  rendu = new THREE.WebGLRenderer({ antialias: true });
+  rendu.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  rendu.setClearColor(0xdfe6ee);
+  el.prepend(rendu.domElement);
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(45, 1, 1, 100000);
+  controles = new OrbitControls(camera, rendu.domElement);
+  controles.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };   // Ctrl/Maj + glisser = pivoter
+  controles.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
+  controles.screenSpacePanning = false;       // le déplacement suit le sol, pas l'écran
+  controles.zoomToCursor = true;              // la molette zoome sur le point visé
+  controles.enableDamping = true; controles.dampingFactor = 0.12;
+  controles.rotateSpeed = 0.6; controles.zoomSpeed = 1.3;
+  controles.maxPolarAngle = INCL_MAX;
+  controles.addEventListener('start', () => { anim = null; });
+  window.addEventListener('resize', redimensionner);
+  rendu.domElement.addEventListener('pointermove', survol);
+  rendu.domElement.addEventListener('dblclick', e => window.outils.etat().encours ? window.outils.terminer() : recentrerSur(e));
+  // un clic sans glisser actionne l'outil choisi (coordonnées, distance, surface)
+  let appui = null;
+  rendu.domElement.addEventListener('pointerdown', e => { appui = e.button === 0 && !e.ctrlKey && !e.shiftKey ? [e.clientX, e.clientY] : null; });
+  rendu.domElement.addEventListener('pointerup', e => {
+    if (!appui || Math.hypot(e.clientX - appui[0], e.clientY - appui[1]) > 5) return;
+    appui = null;
+    const t = viser(e);
+    if (t) window.outils.clic(versL93(t.point), etat().dist * 0.006);
+  });
+  scene.add(traces); scene.add(metier);
+  rendu.domElement.addEventListener('contextmenu', e => e.preventDefault());
+}
+function redimensionner() {
+  if (!el.classList.contains('ouverte')) return;
+  rendu.setSize(el.clientWidth, el.clientHeight, false);
+  camera.aspect = el.clientWidth / el.clientHeight;
+  camera.updateProjectionMatrix();
+  aRedessiner = true;                      // l'épaisseur des traits dépend de la taille de l'écran
+}
+
+// ---------- Hauteur du sol (repère 3D) à partir de la grille du relief ----------
+function hauteurSol(x, z) {
+  if (!grille || !maillage) return null;
+  const g = grille, fc = (x + centre.x - g.b.xmin) / g.pas, fr = (g.b.ymax - (centre.y - z)) / g.pas;
+  const c = Math.floor(fc), r = Math.floor(fr);
+  if (c < 0 || r < 0 || c >= g.cols - 1 || r >= g.rows - 1) return null;
+  const tx = fc - c, ty = fr - r, o = r * g.cols + c;
+  const v = (g.z[o] * (1 - tx) + g.z[o + 1] * tx) * (1 - ty) + (g.z[o + g.cols] * (1 - tx) + g.z[o + g.cols + 1] * tx) * ty;
+  return Number.isNaN(v) ? null : (v - zBase) * maillage.scale.y;
+}
+
+// ---------- État de la vue : cible au sol, azimut, inclinaison, distance ----------
+function etat() {
+  const d = camera.position.clone().sub(controles.target);
+  return { cible: controles.target.clone(), az: Math.atan2(d.x, d.z), incl: Math.acos(Math.min(1, Math.max(-1, d.y / d.length()))), dist: d.length() };
+}
+function appliquer(e) {
+  controles.target.copy(e.cible);
+  const s = Math.sin(e.incl);
+  camera.position.set(e.cible.x + e.dist * s * Math.sin(e.az), e.cible.y + e.dist * Math.cos(e.incl), e.cible.z + e.dist * s * Math.cos(e.az));
+  camera.lookAt(e.cible);
+}
+// Transition douce vers une nouvelle vue (les champs absents ne changent pas)
+function allerA(vers, ms = 350) {
+  const de = etat(), a = Object.assign({}, de, vers);
+  a.incl = Math.min(INCL_MAX, Math.max(0.01, a.incl));
+  a.dist = Math.min(controles.maxDistance, Math.max(controles.minDistance, a.dist));
+  a.az = de.az + Math.atan2(Math.sin(a.az - de.az), Math.cos(a.az - de.az));      // par le plus court chemin
+  anim = { de, a, t0: performance.now(), ms };
+}
+
+function image() {
+  boucle = requestAnimationFrame(image);
+  if (!maillage) { rendu.render(scene, camera); return; }
+  if (anim) {
+    const u = Math.min(1, (performance.now() - anim.t0) / anim.ms), k = u * u * (3 - 2 * u), { de, a } = anim;
+    appliquer({ cible: de.cible.clone().lerp(a.cible, k), az: de.az + (a.az - de.az) * k, incl: de.incl + (a.incl - de.incl) * k, dist: de.dist * Math.pow(a.dist / de.dist, k) });
+    if (u >= 1) anim = null;
+  } else controles.update();
+
+  // la cible reste dans la zone et posée sur le terrain : on pivote toujours autour d'un point du sol
+  const t = controles.target, L = grille.b.xmax - grille.b.xmin, H = grille.b.ymax - grille.b.ymin;
+  const cx = Math.min(L / 2, Math.max(-L / 2, t.x)), cz = Math.min(H / 2, Math.max(-H / 2, t.z));
+  if (cx !== t.x || cz !== t.z) { camera.position.x += cx - t.x; camera.position.z += cz - t.z; t.x = cx; t.z = cz; }
+  const h = hauteurSol(t.x, t.z);
+  if (h !== null && !anim) { const dy = (h - t.y) * 0.2; t.y += dy; camera.position.y += dy; }
+  // la caméra ne traverse pas le terrain
+  const hc = hauteurSol(camera.position.x, camera.position.z);
+  if (hc !== null && camera.position.y < hc + portee / 400) camera.position.y = hc + portee / 400;
+
+  elAiguille.style.transform = `rotate(${Math.atan2(camera.position.x - t.x, camera.position.z - t.z)}rad)`;
+  if (aRedessiner) tracer();
+  rendu.render(scene, camera);
+  // étiquettes des mesures, posées à l'écran sur leur point 3D
+  const w = el.clientWidth, hh = el.clientHeight;
+  for (const e of etiquettes) {
+    v3.copy(e.pos).project(camera);
+    e.div.style.display = v3.z < 1 ? '' : 'none';
+    e.div.style.left = ((v3.x + 1) / 2 * w) + 'px'; e.div.style.top = ((1 - v3.y) / 2 * hh) + 'px';
+  }
+}
+
+// Texture : assemblage des tuiles de l'ortho couvrant l'emprise, au meilleur zoom tenant dans la limite de la carte graphique
+async function texture(b) {
+  const O = window.ORTHO, maxi = Math.min(4096, rendu.capabilities.maxTextureSize);
+  let z = O.zoomNatif, res = O.res;
+  while (z > 0 && Math.max(b.xmax - b.xmin, b.ymax - b.ymin) / res > maxi) { z--; res *= 2; }
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round((b.xmax - b.xmin) / res)); cv.height = Math.max(1, Math.round((b.ymax - b.ymin) / res));
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  const px0 = (b.xmin - O.xOuest) / res, py0 = (O.yNord - b.ymax) / res;
+  const attentes = [];
+  for (let tx = Math.floor(px0 / 256); tx * 256 < px0 + cv.width; tx++)
+    for (let ty = Math.floor(py0 / 256); ty * 256 < py0 + cv.height; ty++)
+      attentes.push(new Promise(ok => {
+        const im = new Image();
+        im.onload = () => { g.drawImage(im, Math.round(tx * 256 - px0), Math.round(ty * 256 - py0)); ok(); };
+        im.onerror = ok;                               // tuile absente = zone blanche de l'ortho
+        im.src = `tuiles/${z}/${tx}/${ty}.jpg?v=${O.version}`;
+      }));
+  await Promise.all(attentes);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = rendu.capabilities.getMaxAnisotropy();
+  return t;
+}
+
+async function ouvrir() {
+  const b = window.empriseVisible();
+  if (b.xmax - b.xmin < 5 || b.ymax - b.ymin < 5) return;
+  el.classList.add('ouverte'); document.body.classList.add('en3d'); document.getElementById('btn3d').classList.add('actif');
+  if (!rendu) initialiser();
+  const moi = ++demande;
+  elEtat.style.display = ''; elEtat.textContent = 'Préparation du relief…';
+  elInfo.textContent = 'Survolez le terrain';
+  vider(); redimensionner();
+  cancelAnimationFrame(boucle); image();
+  try {
+    const [rep, tex] = await Promise.all([fetch(`api/relief?xmin=${b.xmin}&ymin=${b.ymin}&xmax=${b.xmax}&ymax=${b.ymax}&n=500`), texture(b)]);
+    if (!rep.ok) throw new Error('serveur ' + rep.status);
+    const cols = +rep.headers.get('X-Cols'), rows = +rep.headers.get('X-Rows'), pas = +rep.headers.get('X-Pas');
+    const z = new Float32Array(await rep.arrayBuffer());
+    if (moi !== demande) return;
+    construire(b, cols, rows, pas, z, tex);
+    elEtat.style.display = 'none';
+  } catch (e) { elEtat.textContent = 'Vue 3D impossible : ' + e.message; }
+}
+
+function construire(b, cols, rows, pas, z, tex) {
+  let zmin = Infinity, zmax = -Infinity;
+  for (const v of z) if (!Number.isNaN(v)) { if (v < zmin) zmin = v; if (v > zmax) zmax = v; }
+  if (zmin === Infinity) throw new Error('aucune altitude disponible sur cette zone (hors MNT)');
+  zBase = zmin;
+  const L = b.xmax - b.xmin, H = b.ymax - b.ymin;
+  centre = { x: (b.xmin + b.xmax) / 2, y: (b.ymin + b.ymax) / 2 };
+  const pos = new Float32Array(cols * rows * 3), uv = new Float32Array(cols * rows * 2);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c, x = b.xmin + c * pas, y = b.ymax - r * pas, v = z[i];
+    // repère 3D : X = est, Y = altitude (au-dessus du point bas), Z = sud
+    pos[i * 3] = x - centre.x; pos[i * 3 + 1] = Number.isNaN(v) ? 0 : v - zBase; pos[i * 3 + 2] = centre.y - y;
+    uv[i * 2] = (x - b.xmin) / L; uv[i * 2 + 1] = (y - b.ymin) / H;
+  }
+  const idx = [];
+  for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
+    const a = r * cols + c, d = a + 1, e = a + cols, f = e + 1;
+    if (Number.isNaN(z[a] + z[d] + z[e] + z[f])) continue;        // pas de facette hors MNT
+    idx.push(a, e, d, d, e, f);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols * rows * 3).fill(1), 3));   // éclairement (ombres)
+  maillage = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, vertexColors: true,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));       // les tracés passent devant le terrain
+  maillage.scale.y = parseFloat(elExag.value);
+  scene.add(maillage);
+  grille = { b, cols, rows, pas, z };
+  emprise3d = b;
+
+  portee = Math.max(L, H);
+  camera.near = portee / 3000; camera.far = portee * 20; camera.updateProjectionMatrix();
+  controles.minDistance = portee / 150; controles.maxDistance = portee * 3;
+  const sol = hauteurSol(0, 0);
+  vueInitiale = { cible: new THREE.Vector3(0, sol === null ? (zmax - zmin) / 2 : sol, 0), az: 0, incl: 50 * Math.PI / 180, dist: portee * 0.95 };
+  anim = null; appliquer(vueInitiale); controles.update();
+  aRedessiner = true;
+  habiller();
+  ombres3D();
+}
+
+// Ombres portées selon la date et l'heure choisies dans le panneau « Ombres » (voir soleil.js)
+let emprise3d = null, jetonOmbres = 0;
+async function ombres3D() {
+  if (!maillage || !emprise3d) return;
+  const S = window.soleil, col = maillage.geometry.getAttribute('color'), m = maillage, moi = ++jetonOmbres;
+  if (!S || !S.actif) { col.array.fill(1); col.needsUpdate = true; return; }
+  try {
+    const b = emprise3d;
+    const rep = await fetch(`api/ombres?xmin=${b.xmin}&ymin=${b.ymin}&xmax=${b.xmax}&ymax=${b.ymax}&n=500&az=${S.azGrille}&el=${S.hauteur}`);
+    const o = new Uint8Array(await rep.arrayBuffer());
+    if (moi !== jetonOmbres || m !== maillage || o.length * 3 !== col.array.length) return;
+    for (let i = 0; i < o.length; i++) {
+      const s = o[i] / 255;                                // 1 = au soleil ; ombre légèrement bleutée
+      col.array[i * 3] = 0.30 + 0.70 * s; col.array[i * 3 + 1] = 0.33 + 0.67 * s; col.array[i * 3 + 2] = 0.42 + 0.58 * s;
+    }
+    col.needsUpdate = true;
+  } catch (_) {}
+}
+document.addEventListener('soleil', ombres3D);
+
+function vider() {
+  if (maillage) { scene.remove(maillage); maillage.geometry.dispose(); maillage.material.map.dispose(); maillage.material.dispose(); maillage = null; }
+  if (habillage) { habillage.material.map.dispose(); habillage.material.dispose(); habillage = null; }
+  vueInitiale = null; grille = null; anim = null;
+  effacerTraces(); vider3(metier);
+}
+function fermer() {
+  demande++; cancelAnimationFrame(boucle); vider();
+  el.classList.remove('ouverte'); document.body.classList.remove('en3d'); document.getElementById('btn3d').classList.remove('actif');
+  document.getElementById('v3dPoint').style.display = 'none'; pointMarque = null; pointProfil = null;
+}
+
+// ---------- Calques : analyses du relief et plans des altitudes plaqués sur le terrain, calques métier drapés ----------
+const metier = new THREE.Group();
+let habillage = null, jetonHabillage = 0, minuterieHabillage = null, pointProfil = null;
+function vider3(groupe) { for (const o of [...groupe.children]) { groupe.remove(o); o.geometry.dispose(); o.material.dispose(); } }
+async function habiller() {
+  if (!maillage) return;
+  const moi = ++jetonHabillage, m = maillage;
+  // calques métier : tous les segments d'un calque dans un seul objet
+  vider3(metier);
+  for (const c of window.calquesMetier.liste.concat(window.pistes ? window.pistes.calques() : [])) {
+    if (!c.visible) continue;
+    const pos = [], pts = [];
+    for (const o of c.objets) {
+      if (o.t === 'p') { const v = vers3d(o.c[0]); if (v) pts.push(v.x, v.y, v.z); continue; }
+      const suite = o.t === 's' && o.c.length > 2 ? o.c.concat([o.c[0]]) : o.c;
+      let avant = vers3d(suite[0]);
+      for (let i = 1; i < suite.length; i++) {
+        const A = suite[i - 1], B = suite[i], n = Math.max(1, Math.min(40, Math.ceil(Math.hypot(B[0] - A[0], B[1] - A[1]) / (grille.pas * 2))));
+        for (let k = 1; k <= n; k++) { const v = vers3d([A[0] + (B[0] - A[0]) * k / n, A[1] + (B[1] - A[1]) * k / n]); if (avant && v) pos.push(avant.x, avant.y, avant.z, v.x, v.y, v.z); avant = v; }
+      }
+    }
+    if (pos.length) {
+      const g = new LineSegmentsGeometry(); g.setPositions(pos);
+      const mat = new LineMaterial({ color: new THREE.Color(c.couleur).getHex(), linewidth: c.epaisseur || 2.5 }); mat.resolution.set(el.clientWidth, el.clientHeight);
+      metier.add(new LineSegments2(g, mat));
+    }
+    if (pts.length) {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      const o = new THREE.Points(g, new THREE.PointsMaterial({ color: c.couleur, size: 7, sizeAttenuation: false, depthTest: false })); o.renderOrder = 2; metier.add(o);
+    }
+  }
+  // analyse du relief active et plans des altitudes : une image transparente plaquée sur le même maillage
+  const cv = await window.analyses.composer(emprise3d);
+  if (moi !== jetonHabillage || m !== maillage) return;
+  if (habillage) { m.remove(habillage); habillage.material.map.dispose(); habillage.material.dispose(); habillage = null; }
+  if (!cv) return;
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+  habillage = new THREE.Mesh(m.geometry, new THREE.MeshBasicMaterial({ map: t, transparent: true, side: THREE.DoubleSide, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: 0.5, polygonOffsetUnits: 0.5 }));
+  m.add(habillage);                               // enfant du terrain : suit l'exagération du relief
+}
+document.addEventListener('calques', () => { aRedessiner = true; if (maillage) { clearTimeout(minuterieHabillage); minuterieHabillage = setTimeout(habiller, 300); } });
+document.addEventListener('soleil', () => { if (maillage && ['heures', 'energie', 'instant'].includes(window.analyses.etat.cle)) { clearTimeout(minuterieHabillage); minuterieHabillage = setTimeout(habiller, 600); } });
+document.addEventListener('profil3d', e => { pointProfil = e.detail; aRedessiner = true; });
+
+// ---------- Tracés des mesures (les mêmes que sur la carte), drapés sur le relief ----------
+const traces = new THREE.Group(), etiquettes = [], v3 = new THREE.Vector3();
+const elEtiquettes = document.getElementById('v3dEtiquettes');
+let aRedessiner = false, pointMarque = null;
+const versL93 = p => [p.x + centre.x, centre.y - p.z];
+const vers3d = p => { const x = p[0] - centre.x, z = centre.y - p[1], h = hauteurSol(x, z); return h === null ? null : new THREE.Vector3(x, h + portee / 2500, z); };
+
+function effacerTraces() {
+  for (const o of [...traces.children]) { traces.remove(o); o.geometry.dispose(); o.material.dispose(); }
+  etiquettes.length = 0; elEtiquettes.replaceChildren();
+}
+function ligne(pts, ferme, pointille, couleur, epaisseur) {
+  const suite = ferme ? pts.concat([pts[0]]) : pts, pos = [];
+  for (let i = 0; i < suite.length; i++) {
+    if (i === 0) { const v = vers3d(suite[0]); if (v) pos.push(v.x, v.y, v.z); continue; }
+    const A = suite[i - 1], B = suite[i], L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    const n = Math.max(1, Math.min(400, Math.ceil(L / grille.pas)));          // un point par maille : le trait épouse le terrain
+    for (let k = 1; k <= n; k++) { const v = vers3d([A[0] + (B[0] - A[0]) * k / n, A[1] + (B[1] - A[1]) * k / n]); if (v) pos.push(v.x, v.y, v.z); }
+  }
+  if (pos.length < 6) return;
+  const g = new LineGeometry(); g.setPositions(pos);
+  const m = new LineMaterial({ color: couleur === undefined ? 0xff3d7f : couleur, linewidth: epaisseur || (pointille ? 2 : 3.5), dashed: !!pointille, dashSize: portee / 150, gapSize: portee / 150 });
+  m.resolution.set(el.clientWidth, el.clientHeight);
+  const l = new Line2(g, m); l.computeLineDistances();
+  traces.add(l);
+}
+function sommets(pts, couleur, taille) {
+  const pos = [];
+  for (const p of pts) { const v = vers3d(p); if (v) pos.push(v.x, v.y, v.z); }
+  if (!pos.length) return;
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const o = new THREE.Points(g, new THREE.PointsMaterial({ color: couleur, size: taille, sizeAttenuation: false, depthTest: false }));
+  o.renderOrder = 2; traces.add(o);
+}
+function tracer() {
+  aRedessiner = false;
+  effacerTraces();
+  if (!maillage) return;
+  const E = window.outils.etat();
+  for (const m of E.mesures) {
+    ligne(m.pts, m.type === 'surface');
+    sommets(m.pts, 0xff3d7f, 8);
+    // étiquette au milieu du tracé (distance) ou au centre du contour (surface)
+    let c;
+    if (m.type === 'surface') c = [m.pts.reduce((s, p) => s + p[0], 0) / m.pts.length, m.pts.reduce((s, p) => s + p[1], 0) / m.pts.length];
+    else { const i = Math.floor((m.pts.length - 1) / 2); c = [(m.pts[i][0] + m.pts[i + 1][0]) / 2, (m.pts[i][1] + m.pts[i + 1][1]) / 2]; }
+    const pos = vers3d(c);
+    if (pos) { const div = document.createElement('div'); div.className = 'etiquette'; div.textContent = window.outils.libelle(m); elEtiquettes.appendChild(div); etiquettes.push({ pos, div }); }
+  }
+  for (const d of E.dessins) ligne(d.pts, d.forme === 'polygone', false, new THREE.Color(d.couleur).getHex(), Math.max(2, d.epaisseur));
+  const m = E.encours;
+  if (m && m.pts.length) {
+    if (m.pts.length > 1) ligne(m.pts, false);
+    if (m.survol) ligne(window.outils.fermee(m) && m.pts.length > 1 ? [m.pts[m.pts.length - 1], m.survol, m.pts[0]] : [m.pts[m.pts.length - 1], m.survol], false, true);
+    sommets(m.pts, 0xff3d7f, 8);
+  }
+  for (const n of E.notes) {
+    const pos = vers3d(n.p);
+    if (pos) { const div = document.createElement('div'); div.className = 'etiquette note'; div.textContent = n.texte; elEtiquettes.appendChild(div); etiquettes.push({ pos, div }); }
+  }
+  sommets(E.notes.map(n => n.p), 0xf59f00, 10);
+  for (const n of (window.pistes ? window.pistes.noms() : [])) {
+    const pos = vers3d(n.p);
+    if (pos) { const div = document.createElement('div'); div.className = 'etiquette piste' + (n.penche ? ' penche' : ''); div.style.setProperty('--c', n.couleur); div.textContent = n.nom; elEtiquettes.appendChild(div); etiquettes.push({ pos, div }); }
+  }
+  const obs = window.analyses.etat.observateur;
+  if (obs && window.analyses.etat.cle === 'visi') sommets([obs], 0x12b886, 13);
+  if (pointMarque) sommets([pointMarque], 0x0b6bcb, 11);
+  if (pointProfil) sommets([pointProfil], 0xff3d7f, 14);
+}
+document.addEventListener('mesures', () => { aRedessiner = true; });
+document.addEventListener('point3d', e => { pointMarque = e.detail; aRedessiner = true; });
+document.addEventListener('voir3d', e => {
+  if (!maillage) return;
+  const pts = e.detail.pts, xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const c = vers3d([(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]);
+  if (c) allerA({ cible: c, dist: Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) * 1.6 }, 500);
+});
+
+// ---------- Pointeur : coordonnées survolées, double-clic pour recentrer ----------
+const rayon = new THREE.Raycaster(), souris = new THREE.Vector2();
+let dernier = 0;
+function viser(e) {
+  const r = rendu.domElement.getBoundingClientRect();
+  souris.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+  rayon.setFromCamera(souris, camera);
+  return maillage ? rayon.intersectObject(maillage)[0] : null;
+}
+function survol(e) {
+  if (!maillage || e.buttons || performance.now() - dernier < 60) return;
+  dernier = performance.now();
+  const t = viser(e);
+  if (t) window.outils.survol(versL93(t.point));
+  elInfo.textContent = t
+    ? `X ${nf(t.point.x + centre.x, 1)} · Y ${nf(centre.y - t.point.z, 1)} · Altitude ${nf(t.point.y / maillage.scale.y + zBase, 1)} m`
+    : 'Survolez le terrain';
+}
+function recentrerSur(e) {
+  const t = viser(e);
+  if (t) allerA({ cible: t.point.clone(), dist: etat().dist * 0.55 });
+}
+
+// ---------- Commandes : boutons et clavier ----------
+const ACTIONS = {
+  gauche: () => allerA({ az: etat().az - Math.PI / 6 }),
+  droite: () => allerA({ az: etat().az + Math.PI / 6 }),
+  plusIncl: () => allerA({ incl: etat().incl + Math.PI / 15 }),
+  moinsIncl: () => allerA({ incl: etat().incl - Math.PI / 15 }),
+  zoomPlus: () => allerA({ dist: etat().dist * 0.6 }),
+  zoomMoins: () => allerA({ dist: etat().dist / 0.6 }),
+  nord: () => allerA({ az: 0 }),
+  dessus: () => allerA({ az: 0, incl: 0.01 }),
+  initiale: () => { if (vueInitiale) allerA(vueInitiale, 500); }
+};
+function deplacer(avant, cote) {            // en fractions de la distance de vue, dans le sens du regard
+  const e = etat(), d = e.dist * 0.25;
+  const fx = -Math.sin(e.az), fz = -Math.cos(e.az);            // vers l'avant, à l'horizontale
+  allerA({ cible: e.cible.clone().add(new THREE.Vector3((fx * avant - fz * cote) * d, 0, (fz * avant + fx * cote) * d)) }, 220);
+}
+const TOUCHES = {
+  ArrowUp: () => deplacer(1, 0), ArrowDown: () => deplacer(-1, 0), ArrowLeft: () => deplacer(0, -1), ArrowRight: () => deplacer(0, 1),
+  q: ACTIONS.gauche, a: ACTIONS.gauche, e: ACTIONS.droite, d: ACTIONS.droite,
+  PageUp: ACTIONS.moinsIncl, PageDown: ACTIONS.plusIncl, '+': ACTIONS.zoomPlus, '=': ACTIONS.zoomPlus, '-': ACTIONS.zoomMoins,
+  n: ACTIONS.nord, t: ACTIONS.dessus, r: ACTIONS.initiale, Home: ACTIONS.initiale
+};
+document.addEventListener('keydown', e => {
+  if (!el.classList.contains('ouverte') || e.target.tagName === 'INPUT' || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (window.outils.touche(e.key)) return e.preventDefault();          // Entrée, Échap, Retour arrière pendant un tracé
+  if (e.key === 'Escape') return fermer();
+  const f = TOUCHES[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (f && maillage) { e.preventDefault(); f(); }
+});
+document.querySelectorAll('#vue3d [data-v3d]').forEach(b => b.addEventListener('click', () => { if (maillage) ACTIONS[b.dataset.v3d](); }));
+
+elExag.addEventListener('input', () => {
+  elExagVal.textContent = nf(parseFloat(elExag.value), 1);
+  if (maillage) { maillage.scale.y = parseFloat(elExag.value); aRedessiner = true; clearTimeout(minuterieHabillage); minuterieHabillage = setTimeout(habiller, 300); }
+});
+document.getElementById('btn3d').addEventListener('click', () => el.classList.contains('ouverte') ? fermer() : ouvrir());
+document.getElementById('v3dFermer').addEventListener('click', fermer);
