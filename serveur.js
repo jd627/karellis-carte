@@ -3,15 +3,20 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const maj = require('./maj');
 
 const PORT = parseInt(process.env.PORT || '8140', 10);
 const RACINE = __dirname;
 const PUBLIC = path.join(RACINE, 'public');
-const TUILES = path.join(RACINE, 'donnees', 'tuiles');
+// Données (tuiles, MNT, projet, extraits OpenStreetMap) : à côté du code, ou un cran au-dessus dans une installation Windows
+// (elles ne sont jamais touchées par une mise à jour de l'application).
+const DONNEES = process.env.KARELLIS_DONNEES || [path.join(RACINE, 'donnees'), path.join(RACINE, '..', 'donnees')].find(d => fs.existsSync(path.join(d, 'mnt.json'))) || path.join(RACINE, 'donnees');
+const TUILES = path.join(DONNEES, 'tuiles');
+if (!fs.existsSync(path.join(DONNEES, 'mnt.json'))) { console.error('Données introuvables dans ' + DONNEES + ' (mnt.json, mnt.bin, tuiles/).'); process.exit(2); }
 
 // ---------- MNT ----------
-const mnt = JSON.parse(fs.readFileSync(path.join(RACINE, 'donnees', 'mnt.json'), 'utf8'));
-const brut = fs.readFileSync(path.join(RACINE, 'donnees', 'mnt.bin'));
+const mnt = JSON.parse(fs.readFileSync(path.join(DONNEES, 'mnt.json'), 'utf8'));
+const brut = fs.readFileSync(path.join(DONNEES, 'mnt.bin'));
 const Z = new Float32Array(brut.buffer, brut.byteOffset, brut.length / 4);
 
 function cellule(c, r) {
@@ -61,7 +66,7 @@ function lireCorps(req, max, suite) {
   req.on('data', d => { taille += d.length; if (taille > max) req.destroy(); else morceaux.push(d); });
   req.on('end', () => suite(Buffer.concat(morceaux).toString('utf8')));
 }
-const PROJET = path.join(RACINE, 'donnees', 'projet.json');
+const PROJET = path.join(DONNEES, 'projet.json');
 
 function dansPolygone(x, y, p) {
   let dedans = false;
@@ -404,6 +409,15 @@ http.createServer((req, res) => {
     });
     return;
   }
+  if (chemin === '/api/version') return json(res, 200, maj.versionLocale());
+  if (chemin === '/api/maj/verifier') return maj.verifier().then(r => json(res, 200, r), e => json(res, 502, { erreur: e.message }));
+  if (chemin === '/api/maj/installer' && req.method === 'POST') {
+    // l'en-tête propre à l'application écarte les demandes venant d'une autre page web
+    if (req.headers['x-karellis'] !== '1') return json(res, 403, { erreur: 'refusé' });
+    return maj.installer().then(r => { json(res, 200, r); setTimeout(() => process.exit(75), 400); },      // code 75 : le lanceur redémarre le serveur
+      e => json(res, 500, { erreur: e.message }));
+  }
+  if (chemin === '/pistes.json' || chemin === '/chemins.json') return envoyerFichier(res, DONNEES, chemin.slice(1), 'no-cache');
   if (chemin.startsWith('/tuiles/')) return envoyerFichier(res, TUILES, chemin.slice(8), 'public, max-age=86400');
   envoyerFichier(res, PUBLIC, chemin === '/' ? 'index.html' : chemin.slice(1), 'no-cache');
 }).listen(PORT, '127.0.0.1', () => console.log('Carte Karellis : http://localhost:' + PORT));

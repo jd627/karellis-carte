@@ -11,6 +11,25 @@ node serveur.js
 
 Puis ouvrir http://localhost:8140 (le serveur n'écoute que sur la machine locale). Aucune dépendance à installer.
 
+## Installation sous Windows
+
+`CarteKarellis-Setup.exe` installe l'application pour l'utilisateur courant (dossier `%LOCALAPPDATA%\CarteKarellis`, sans droits
+d'administrateur) avec son propre `node.exe`, un raccourci dans le menu Démarrer et sur le bureau, et une entrée de désinstallation.
+Les données (photo en tuiles, relief, pistes et chemins) viennent du fichier `CarteKarellis-donnees.zip` posé dans le même dossier que l'installateur.
+L'application tourne ensuite dans la zone de notification (clic droit : Ouvrir la carte / Quitter).
+
+Construire l'installateur (depuis WSL, copie git validée et poussée) :
+
+```bash
+python3 outils/installateur/construire.py --donnees
+```
+
+## Mise à jour
+
+Bouton **Mise à jour** en bas à droite : compare la version installée à la dernière version du dépôt GitHub `jd627/karellis-carte`
+(qui doit être public), la télécharge et relance l'application. Seul le programme est remplacé : les données, les mesures, notes,
+dessins et calques sont conservés. Une copie de développement (dépôt git) se met à jour par `git pull`.
+
 ## Utilisation
 
 - **Coordonnées** (touche C) : un clic affiche X/Y Lambert 93, latitude/longitude WGS84 et l'altitude IGN69.
@@ -71,8 +90,8 @@ Les valeurs « suivant le terrain » tiennent compte du relief grâce au MNT 1 m
 ### Plan des pistes
 
 Onglet « Calques » → **Plan des pistes** : pistes (couleur de leur difficulté) et remontées mécaniques, avec leurs noms, en 2D et en 3D.
-Tracés issus d'OpenStreetMap (© les contributeurs d'OpenStreetMap, licence ODbL), enregistrés dans `public/pistes.json` : ce n'est pas le plan officiel.
-Le bloc **Routes et chemins** fonctionne de la même façon (routes, voies de desserte, pistes carrossables, sentiers ; fichier `public/chemins.json`).
+Tracés issus d'OpenStreetMap (© les contributeurs d'OpenStreetMap, licence ODbL), enregistrés dans `donnees/pistes.json` : ce n'est pas le plan officiel.
+Le bloc **Routes et chemins** fonctionne de la même façon (routes, voies de desserte, pistes carrossables, sentiers ; fichier `donnees/chemins.json`).
 Mise à jour : `node outils/pistes-osm.js` (demande internet).
 
 ### Impression
@@ -82,7 +101,7 @@ Dans la fenêtre d'impression du navigateur, choisir marges « Aucune » et éch
 
 ## Données (dossier `donnees/`, régénérable)
 
-Source : `C:\Users\jd\Documents\Karellis\Cartographie et plans\Ortho`
+Source : le dossier des orthophotos et du MNT de la station (non diffusé)
 
 - `donnees/tuiles/{z}/{x}/{y}.jpg` : pyramide de tuiles de l'ECW (zoom 8 = 10 cm/pixel, origine en haut à gauche
   X = 964 874, Y = 6 464 872). Produite par `outils/EcwTiler.cs`, compilé sous Windows avec le `csc.exe` du
@@ -93,3 +112,7 @@ Source : `C:\Users\jd\Documents\Karellis\Cartographie et plans\Ortho`
   dans `donnees/tuiles-2016-zone-remplacee/`. Après toute régénération de tuiles, changer `ORTHO.version` dans
   `public/app.js` pour que le navigateur ne ressorte pas les anciennes de son cache.
 - `donnees/mnt.bin` + `mnt.json` : MNT 1 m 2024 (ORTHO24/01_MNT-1m/1-ASC) assemblé par `node outils/construire-mnt.js`.
+
+## Licences des bibliothèques embarquées
+
+`public/vendor/` : Leaflet (BSD-2), Proj4js et Proj4Leaflet (MIT/BSD), three.js (MIT), leaflet-rotate (GPL-3.0).

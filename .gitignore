@@ -1,8 +1,8 @@
 # Données : ortho en tuiles, MNT, projet enregistré, extraits OpenStreetMap (voir README pour les régénérer)
 donnees/
-public/pistes.json
-public/chemins.json
 node_modules/
 *.exe
 *.dll
 *.log
+version.json
+dist/

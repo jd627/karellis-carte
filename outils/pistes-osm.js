@@ -1,5 +1,5 @@
 // Télécharge depuis OpenStreetMap (API Overpass) les pistes et remontées mécaniques, puis les routes et chemins du secteur,
-// et écrit public/pistes.json et public/chemins.json. À relancer pour une mise à jour : node outils/pistes-osm.js
+// et écrit pistes.json et chemins.json dans le dossier des données. À relancer pour une mise à jour : node outils/pistes-osm.js
 // Données © les contributeurs d'OpenStreetMap, licence ODbL.
 const fs = require('fs'), path = require('path');
 const ZONE = '45.175,6.35,45.26,6.46';                    // sud, ouest, nord, est
@@ -10,7 +10,8 @@ async function overpass(filtres) {
   return (await r.json()).elements.filter(e => e.type === 'way' && e.geometry);
 }
 function ecrire(nom, objets) {
-  const sortie = path.join(__dirname, '..', 'public', nom);
+  const base = [path.join(__dirname, '..', 'donnees'), path.join(__dirname, '..', '..', 'donnees')].find(d => fs.existsSync(d)) || path.join(__dirname, '..', 'donnees');
+  const sortie = path.join(base, nom);
   fs.writeFileSync(sortie, JSON.stringify({ date: new Date().toISOString().slice(0, 10), source: 'OpenStreetMap (ODbL)', objets }));
   console.log(objets.length + ' objets écrits dans ' + sortie);
 }

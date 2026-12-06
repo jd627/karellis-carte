@@ -6,9 +6,7 @@ ouvrir() { /mnt/c/Windows/explorer.exe "$URL" >/dev/null 2>&1; }
 
 if curl -s -o /dev/null --max-time 2 "$URL"; then ouvrir; exit 0; fi     # déjà lancé : on ouvre seulement le navigateur
 
-node serveur.js &
-PID=$!
-for i in $(seq 1 50); do curl -s -o /dev/null "$URL" && break; sleep 0.2; done
-ouvrir
+(for i in $(seq 1 50); do curl -s -o /dev/null "$URL" && break; sleep 0.2; done; ouvrir) &
 echo "Carte Karellis en service sur $URL — fermer cette fenêtre arrête l'application."
-wait $PID
+# le serveur sort avec le code 75 après une mise à jour : on le relance
+while true; do node serveur.js; [ $? -eq 75 ] || break; done
