@@ -251,7 +251,7 @@ async function habiller() {
   const moi = ++jetonHabillage, m = maillage;
   // calques métier : tous les segments d'un calque dans un seul objet
   vider3(metier);
-  for (const c of window.calquesMetier.liste.concat(window.pistes ? window.pistes.calques() : [])) {
+  for (const c of window.calquesMetier.liste.concat(window.pistes ? window.pistes.calques() : [], window.sig ? window.sig.calques() : [])) {
     if (!c.visible) continue;
     const pos = [], pts = [];
     for (const o of c.objets) {
@@ -413,7 +413,7 @@ const TOUCHES = {
   n: ACTIONS.nord, t: ACTIONS.dessus, r: ACTIONS.initiale, Home: ACTIONS.initiale
 };
 document.addEventListener('keydown', e => {
-  if (!el.classList.contains('ouverte') || e.target.tagName === 'INPUT' || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (!el.classList.contains('ouverte') || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
   if (window.outils.touche(e.key)) return e.preventDefault();          // Entrée, Échap, Retour arrière pendant un tracé
   if (e.key === 'Escape') return fermer();
   const f = TOUCHES[e.key.length === 1 ? e.key.toLowerCase() : e.key];

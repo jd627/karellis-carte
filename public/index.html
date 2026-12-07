@@ -167,7 +167,7 @@
 </div>
 
 <div id="panneau">
-  <div id="onglets"><button data-onglet="Mesures" class="actif">Mesures</button><button data-onglet="Calques">Calques</button></div>
+  <div id="onglets"><button data-onglet="Mesures" class="actif">Mesures</button><button data-onglet="Calques">Calques</button><button data-onglet="Sig">SIG</button></div>
   <div class="onglet" id="ongletMesures">
     <div id="aide"></div>
     <div id="dessinOptions" hidden>
@@ -179,6 +179,7 @@
     <div id="exports"><span>Exporter</span><button data-export="csv" title="Tableur (Excel, LibreOffice)">CSV</button><button data-export="kml" title="Google Earth">KML</button><button data-export="dxf" title="AutoCAD, en Lambert 93 avec altitudes">DXF</button><button data-export="geojson" title="SIG (QGIS…)">GeoJSON</button></div>
   </div>
   <div class="onglet" id="ongletCalques" hidden></div>
+  <div class="onglet" id="ongletSig" hidden></div>
 </div>
 
 <div id="soleil">
@@ -233,6 +234,7 @@
 <script src="app.js"></script>
 <script src="calques.js"></script>
 <script src="pistes.js"></script>
+<script src="sig.js"></script>
 <script src="impression.js"></script>
 <script src="maj.js"></script>
 <script type="module" src="vue3d.js"></script>

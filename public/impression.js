@@ -112,6 +112,7 @@
         <div>${A && A.titre ? A.titre + ' · ' : ''}Centre : X ${nf(c[0], 0)} · Y ${nf(c[1], 0)} (Lambert 93)</div>
         <div class="petit">Orthophoto 10 cm (2016, village 2025) · MNT 1 m 2024, altitudes NGF-IGN69 · édité le ${auj}</div></div>
       ${A && A.legende ? `<div class="bloc legende">${A.legende}</div>` : ''}
+      ${window.sig && window.sig.legende() ? `<div class="bloc legende">${window.sig.legende()}</div>` : ''}
       <div class="bloc"><b>Échelle 1:${nf(R.echelle, 0)}</b>
         <div class="regle" style="width:${mm}mm"></div>
         <div style="display:flex;justify-content:space-between;width:${mm}mm"><span>0</span><span>${m >= 1000 ? nf(m / 1000, 1) + ' km' : nf(m, 0) + ' m'}</span></div>

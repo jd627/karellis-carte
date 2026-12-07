@@ -94,6 +94,20 @@ Tracés issus d'OpenStreetMap (© les contributeurs d'OpenStreetMap, licence ODb
 Le bloc **Routes et chemins** fonctionne de la même façon (routes, voies de desserte, pistes carrossables, sentiers ; fichier `donnees/chemins.json`).
 Mise à jour : `node outils/pistes-osm.js` (demande internet).
 
+### SIG : couches d'objets avec fiches
+
+Onglet **SIG** : des couches de points, lignes ou surfaces dont on choisit le symbole, la couleur et les champs de la fiche
+(texte, nombre, date, liste de choix, oui/non, texte long). Trois couches sont proposées au départ : Enneigeurs, Réseau neige, Lampadaires.
+
+- « ＋ Ajouter » puis clic sur la carte (double-clic pour finir une ligne ou une surface) ; la fiche s'ouvre pour la saisie.
+- En mode « Coordonnées », un clic sur un objet ouvre sa fiche. « Déplacer » repositionne un point.
+- Couleur selon la valeur d'un champ à liste (par exemple l'état), étiquette sur la carte, légende reprise à l'impression.
+- **Photos géolocalisées** : glisser des photos sur la carte (ou « Ajouter des photos… ») ; la position GPS enregistrée par le téléphone
+  place le point, dans la couche « Photos ». Sans position, la photo est posée au centre de la carte, à déplacer.
+- Chaque fiche accepte des photos, des documents et des liens (page web, ou fichier/dossier du poste ou du réseau, ouvert par Windows).
+- Recherche dans toutes les fiches, tableau triable et filtrable par couche, export CSV et GeoJSON, import GeoJSON.
+- Données : `donnees/sig.json` et `donnees/sig-fichiers/` (à inclure dans les sauvegardes ; jamais touchées par une mise à jour).
+
 ### Impression
 
 **Imprimer** ouvre une mise en page A4/A3 à l'échelle choisie (1:250 à 1:25 000) avec cartouche : titre, échelle, flèche nord, légende de l'analyse active.

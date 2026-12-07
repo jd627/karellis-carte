@@ -64,6 +64,7 @@ const AIDES = {
   surface: 'Cliquez pour poser les sommets du contour. Double-clic ou Entrée pour fermer, Échap pour annuler, Retour arrière pour retirer le dernier sommet.',
   note: 'Cliquez à l\'endroit où poser une note, puis saisissez son texte.',
   dessin: 'Dessin libre : choisissez la forme, la couleur et l\'épaisseur ci-dessous. Ligne et polygone : un clic par point, double-clic ou Entrée pour terminer. Main levée : maintenez le bouton enfoncé et tracez.',
+  sig: 'Cliquez sur la carte pour placer l\'objet. Ligne ou surface : un clic par point, double-clic ou Entrée pour terminer, Échap pour annuler.',
   visi: 'Cliquez pour placer l\'observateur : les zones visibles depuis ce point s\'affichent (réglages dans l\'onglet Calques).'
 };
 let mode = 'point';
@@ -73,7 +74,7 @@ const notes = [];            // annotations { id, p, texte, z, couche }
 const dessins = [];          // dessins libres { id, forme: 'ligne' | 'polygone' | 'main', pts, couleur, epaisseur, couche }
 const D = { forme: 'ligne', couleur: '#ffd43b', epaisseur: 4 };       // réglages de l'outil de dessin
 let compteur = 0, compteurNotes = 0, compteurDessins = 0;
-const fermee = m => m.type === 'surface' || (m.type === 'dessin' && m.forme === 'polygone');
+const fermee = m => m.type === 'surface' || m.forme === 'polygone';
 const calque = L.layerGroup().addTo(carte);
 const elListe = document.getElementById('liste'), elAide = document.getElementById('aide');
 
@@ -124,9 +125,11 @@ function clicOutil(p, tol) {
     return;
   }
   if (mode === 'dessin' && D.forme === 'main') return;          // tracé à main levée : géré par glisser (plus bas)
+  if (mode === 'sig' && window.sig.clic(p)) return;             // objet ponctuel du SIG : posé d'un seul clic
   if (!encours) {
-    const dessin = mode === 'dessin', coul = dessin ? D.couleur : COULEUR, ep = dessin ? D.epaisseur : 3;
-    encours = { type: mode, forme: dessin ? D.forme : null, couleur: coul, pts: [] };
+    const S = mode === 'sig' ? window.sig.trace() : null;       // ligne ou surface d'une couche du SIG
+    const dessin = mode === 'dessin' || !!S, coul = S ? S.couleur : dessin ? D.couleur : COULEUR, ep = S ? 3 : dessin ? D.epaisseur : 3;
+    encours = { type: mode, forme: S ? S.forme : dessin ? D.forme : null, couleur: coul, pts: [] };
     encours.couche = (fermee(encours) ? L.polygon([], { color: coul, weight: dessin ? ep : 2.5, fillOpacity: 0.18 }) : L.polyline([], { color: coul, weight: ep })).addTo(carte);
     encours.guide = L.polyline([], { color: coul, weight: 1.5, dashArray: '5 5', interactive: false }).addTo(carte); encours.sommets = L.layerGroup().addTo(carte);
   }
@@ -159,9 +162,9 @@ carte.on('dblclick', () => { if (encours) terminer(); });
 carte.on('mousemove', e => survolOutil(versL93(e.latlng)));
 // La vue 3D (vue3d.js) utilise les mêmes outils et le même panneau
 window.outils = { clic: clicOutil, survol: survolOutil, touche: toucheOutil, terminer: () => { if (encours) terminer(); },
-  etat: () => ({ mode, encours, mesures, notes, dessins }), fermee, libelle: m => m.type === 'surface' ? fmtSurf(aire(m.pts)) : fmtDist(longueur(m.pts, false)) };
+  etat: () => ({ mode, encours, mesures, notes, dessins }), fermee, mode: m => choisirMode(m), longueur, aire, libelle: m => m.type === 'surface' ? fmtSurf(aire(m.pts)) : fmtDist(longueur(m.pts, false)) };
 document.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT' || en3d()) return;
+  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || en3d()) return;
   if (toucheOutil(e.key)) return;
   if (e.key === 'Escape') carte.closePopup();
   else if (!encours && e.key.toLowerCase() === 'c') choisirMode('point');
@@ -185,6 +188,7 @@ function terminer() {
   const { type, pts, forme } = encours;
   if (pts.length < (fermee(encours) ? 3 : 2)) return annuler();
   annuler();                                  // retire le tracé provisoire
+  if (type === 'sig') return window.sig.poser(pts);
   if (type === 'dessin') creerDessin(forme, pts, D.couleur, D.epaisseur);
   else creerMesure(type, pts, ++compteur);
   sauvegarder(); afficher();
@@ -338,7 +342,7 @@ function etiqueter(m) {
 
 // Altitudes, distance et surface suivant le terrain : calculées par le serveur sur le MNT
 async function interroger(m) {
-  if (m.type === 'dessin') return;
+  if (m.type === 'dessin' || m.type === 'sig') return;
   const n = m.pts.length;
   try {
     const r = await api('api/mesure', { points: m.pts, ferme: m.type === 'surface' && n >= 3 });
@@ -416,7 +420,7 @@ function afficher() {
     const f = document.createElement('div');
     f.className = 'fiche encours';
     const mini = fermee(encours) ? 3 : 2;
-    f.innerHTML = `<header><span>${encours.type === 'dessin' ? 'Dessin' : encours.type === 'surface' ? 'Surface' : 'Distance'} en cours</span></header>${encours.type === 'dessin' ? '' : lignes(encours, true)}
+    f.innerHTML = `<header><span>${encours.type === 'sig' ? 'Objet' : encours.type === 'dessin' ? 'Dessin' : encours.type === 'surface' ? 'Surface' : 'Distance'} en cours</span></header>${encours.type === 'dessin' || encours.type === 'sig' ? '' : lignes(encours, true)}
       <div class="actions"><button class="principal" ${encours.pts.length < mini ? 'disabled' : ''}>Terminer</button><button>Annuler</button></div>`;
     const [bt, ba] = f.querySelectorAll('.actions button');
     bt.onclick = terminer; ba.onclick = annuler;

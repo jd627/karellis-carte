@@ -216,7 +216,24 @@ function mesurer(points, ferme) {
 
 // ---------- HTTP ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.svg': 'image/svg+xml' };
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.json': 'application/json', '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.csv': 'text/csv; charset=utf-8' };
+
+// ---------- SIG : couches d'objets avec fiches (sig.json) et pièces jointes (sig-fichiers/) ----------
+const SIG = path.join(DONNEES, 'sig.json'), SIG_FICHIERS = path.join(DONNEES, 'sig-fichiers');
+function lireBinaire(req, max, suite) {
+  const morceaux = []; let taille = 0, trop = false;
+  req.on('data', d => { taille += d.length; if (taille > max) { trop = true; req.destroy(); } else morceaux.push(d); });
+  req.on('end', () => { if (!trop) suite(Buffer.concat(morceaux)); });
+}
+// nom de fichier sûr : lettres, chiffres, tirets, points ; jamais de chemin
+const nomSur = n => String(n || 'fichier').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(-80) || 'fichier';
+// Ouvre un dossier ou un fichier du poste (lien d'une fiche) avec l'application Windows associée
+function ouvrirLocal(cible) {
+  const { execFile } = require('child_process');
+  const explorateur = process.platform === 'win32' ? 'explorer.exe' : '/mnt/c/Windows/explorer.exe';
+  execFile(explorateur, [cible], () => {});
+}
 
 function envoyerFichier(res, base, rel, cache) {
   const f = path.normalize(path.join(base, rel));
@@ -409,6 +426,42 @@ http.createServer((req, res) => {
     });
     return;
   }
+  if (chemin === '/api/sig') {
+    if (req.method === 'GET') return fs.readFile(SIG, 'utf8', (e, d) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(e ? '{}' : d); });
+    if (req.method === 'PUT') return lireCorps(req, 100e6, corps => {
+      try { JSON.parse(corps); fs.writeFileSync(SIG + '.tmp', corps); fs.renameSync(SIG + '.tmp', SIG); json(res, 200, { ok: true }); }
+      catch (e) { json(res, 400, { erreur: e.message }); }
+    });
+  }
+  if (chemin === '/api/sig/fichier' && req.method === 'POST') {
+    // dépôt d'une pièce jointe (photo, vignette, document) : le corps de la requête est le fichier
+    if (req.headers['x-karellis'] !== '1') return json(res, 403, { erreur: 'refusé' });
+    return lireBinaire(req, 200e6, buf => {
+      try {
+        fs.mkdirSync(SIG_FICHIERS, { recursive: true });
+        const nom = Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + '-' + nomSur(url.searchParams.get('nom'));
+        fs.writeFileSync(path.join(SIG_FICHIERS, nom), buf);
+        json(res, 200, { fichier: nom, taille: buf.length });
+      } catch (e) { json(res, 500, { erreur: e.message }); }
+    });
+  }
+  if (chemin === '/api/sig/fichier' && req.method === 'DELETE') {
+    if (req.headers['x-karellis'] !== '1') return json(res, 403, { erreur: 'refusé' });
+    const f = path.join(SIG_FICHIERS, nomSur(url.searchParams.get('nom')));
+    return fs.unlink(f, () => json(res, 200, { ok: true }));
+  }
+  if (chemin === '/api/sig/ouvrir' && req.method === 'POST') {
+    // n'ouvre que les liens réellement enregistrés dans une fiche
+    if (req.headers['x-karellis'] !== '1') return json(res, 403, { erreur: 'refusé' });
+    return lireCorps(req, 1e5, corps => {
+      let cible = ''; try { cible = String(JSON.parse(corps).cible || ''); } catch (_) {}
+      let connu = false;
+      try { connu = JSON.parse(fs.readFileSync(SIG, 'utf8')).couches.some(c => c.objets.some(o => (o.pj || []).some(j => j.type === 'lien' && j.url === cible))); } catch (_) {}
+      if (!connu || /^[a-z]+:\/\//i.test(cible)) return json(res, 403, { erreur: 'lien inconnu' });
+      ouvrirLocal(cible); json(res, 200, { ok: true });
+    });
+  }
+  if (chemin.startsWith('/sig-fichiers/')) return envoyerFichier(res, SIG_FICHIERS, chemin.slice(14), 'private, max-age=3600');
   if (chemin === '/api/version') return json(res, 200, maj.versionLocale());
   if (chemin === '/api/maj/verifier') return maj.verifier().then(r => json(res, 200, r), e => json(res, 502, { erreur: e.message }));
   if (chemin === '/api/maj/installer' && req.method === 'POST') {
