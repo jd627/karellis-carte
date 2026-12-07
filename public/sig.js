@@ -40,6 +40,8 @@
     .sigMarque { display: flex; align-items: center; justify-content: center; }
     .sigMarque svg { display: block; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
     .sigMarque.photo img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; border: 2.5px solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.6); display: block; }
+    .sigPoignee { width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 3px solid #0b6bcb; box-shadow: 0 1px 4px rgba(0,0,0,.5); cursor: move; }
+    .sigPoignee.milieu { width: 10px; height: 10px; border-width: 2px; opacity: .75; cursor: copy; margin: 2px; }
     .etiquette.sig { border-color: #868e96; font-size: 11.5px; padding: 0 5px; }
     .sans-noms-sig .etiquette.sig { display: none; }
     .sigModale { position: fixed; inset: 0; z-index: 6000; background: rgba(20,28,38,.5); display: flex; align-items: center; justify-content: center; }
@@ -140,8 +142,56 @@
   carte.on('zoomend', noms);
   const majeur = () => { sauver(); dessinerCarte(); rendre(); };
 
+  // ---------- Modification du tracé d'une ligne ou d'une surface : poignées à glisser ----------
+  let edition = null;                                      // { c, o, g }
+  function finEdition() { if (edition) { carte.removeLayer(edition.g); edition = null; } }
+  function editer(c, o) {
+    finEdition();
+    edition = { c, o, g: L.layerGroup().addTo(carte) };
+    if (en3d()) alert('La modification du tracé se fait sur la carte 2D : revenez à la carte pour glisser les points.');
+    poignees(); rendre();
+  }
+  function poignees() {
+    const { c, o, g } = edition, ferme = c.type === 'surface', mini = ferme ? 3 : 2;
+    g.clearLayers();
+    const ll = () => { const t = o.c.map(p => versLL(p[0], p[1])); return ferme ? t.concat([t[0]]) : t; };
+    const apercu = L.polyline(ll(), { color: '#0b6bcb', weight: 2, dashArray: '6 5', interactive: false }).addTo(g);
+    const valider = () => { o.modifie = new Date().toISOString().slice(0, 10); sauver(); dessinerCarte(); poignees(); rendre(); };
+    o.c.forEach((p, i) => {
+      const m = L.marker(versLL(p[0], p[1]), { draggable: true, zIndexOffset: 2000, icon: L.divIcon({ className: 'sigPoignee', iconSize: [14, 14] }),
+        title: 'Glisser pour déplacer ; clic droit pour supprimer ce point' }).addTo(g);
+      m.on('drag', () => { o.c[i] = versL93(m.getLatLng()); apercu.setLatLngs(ll()); });
+      m.on('dragend', valider);
+      m.on('click', e => L.DomEvent.stop(e));
+      m.on('contextmenu', e => { L.DomEvent.stop(e); if (o.c.length > mini) { o.c.splice(i, 1); valider(); } });
+    });
+    // un petit point au milieu de chaque segment : un clic y ajoute un sommet
+    const n = o.c.length;
+    for (let i = 0; i < (ferme ? n : n - 1); i++) {
+      const a = o.c[i], b = o.c[(i + 1) % n], mi = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const m = L.marker(versLL(mi[0], mi[1]), { zIndexOffset: 1500, icon: L.divIcon({ className: 'sigPoignee milieu', iconSize: [14, 14] }), title: 'Cliquer pour ajouter un point ici' }).addTo(g);
+      m.on('click', e => { L.DomEvent.stop(e); o.c.splice(i + 1, 0, mi); valider(); });
+    }
+  }
+  // Objet le plus proche d'un point (pour le clic en vue 3D) : { c, o } ou null
+  function proche(p, tol) {
+    const dSeg = (a, b) => { const ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy, t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / l2)) : 0; return Math.hypot(p[0] - a[0] - ux * t, p[1] - a[1] - uy * t); };
+    let mieux = null, dMin = tol;
+    for (const c of S.couches) {
+      if (!c.visible) continue;
+      for (const o of c.objets) {
+        let d = Infinity;
+        if (c.type === 'point') d = Math.hypot(p[0] - o.c[0][0], p[1] - o.c[0][1]) * 0.6;       // un point l'emporte sur une ligne voisine
+        else { const n = o.c.length; for (let i = 0; i < (c.type === 'surface' ? n : n - 1); i++) d = Math.min(d, dSeg(o.c[i], o.c[(i + 1) % n])); }
+        if (d < dMin) { dMin = d; mieux = { c, o }; }
+      }
+    }
+    return mieux;
+  }
+
   // ---------- Panneau ----------
   function rendre() {
+    if (edition && (vue.ecran !== 'fiche' || vue.objet !== edition.o)) finEdition();
     if (vue.ecran === 'fiche' && vue.objet) return rendreFiche();
     if (vue.ecran === 'couche' && vue.couche) return rendreCouche();
     rendreCouches();
@@ -257,9 +307,10 @@
       <div class="sigPhotos">${ph.map(j => `<div class="ph" data-j="${j.id}" title="${propre(j.nom)}${j.date ? ' · ' + j.date : ''}"><img src="sig-fichiers/${propre(j.mini || j.fichier)}" loading="lazy"><button title="Retirer">✕</button></div>`).join('')}</div>
       ${docs.map(j => `<div class="sigDoc" data-j="${j.id}" title="${propre(j.type === 'lien' ? j.url : j.nom)}"><b>${j.type === 'lien' ? '🔗' : '📄'}</b><span>${propre(j.nom)}</span><button title="Retirer">✕</button></div>`).join('')}
       <div class="boutons"><button data-a="fichier">＋ Photo ou fichier…</button><button data-a="lien">＋ Lien…</button></div>
-      <div class="boutons"><button data-a="voir">Voir</button>${c.type === 'point' ? '<button data-a="deplacer" title="Puis cliquez le nouvel emplacement sur la carte">Déplacer</button>' : ''}
+      <div class="boutons"><button data-a="voir">Voir</button>${c.type === 'point' ? '<button data-a="deplacer" title="Puis cliquez le nouvel emplacement sur la carte">Déplacer</button>'
+          : `<button data-a="tracer" ${edition && edition.o === o ? 'class="principal"' : ''} title="Déplacer, ajouter ou supprimer des points du tracé">${edition && edition.o === o ? 'Terminer le tracé' : 'Modifier le tracé'}</button>`}
         <button data-a="autre" title="Ajouter un autre objet dans cette couche">＋ Un autre</button><button class="danger" data-a="supprimer">Supprimer</button></div>
-      <div class="avis">${saisie && saisie.deplacer === o ? 'Cliquez sur la carte le nouvel emplacement.' : ''}</div>
+      <div class="avis">${saisie && saisie.deplacer === o ? 'Cliquez sur la carte le nouvel emplacement.' : edition && edition.o === o ? 'Glissez les points pour les déplacer. Cliquez un petit point (milieu d\'un segment) pour ajouter un sommet. Clic droit sur un point pour le supprimer.' : ''}</div>
       <input type="file" multiple hidden>`;
     // position, altitude, longueur ou surface
     const geo = el.querySelector('.geo');
@@ -293,6 +344,7 @@
         const nom = prompt('Nom affiché dans la fiche :', url.trim().split(/[\\/]/).filter(Boolean).pop()) || url.trim();
         o.pj.push({ id: id(), type: 'lien', nom: nom.trim(), url: url.trim() }); majeur(); },
       deplacer: () => { saisie = { couche: c, deplacer: o }; window.outils.mode('sig'); rendre(); },
+      tracer: () => { if (edition && edition.o === o) { finEdition(); rendre(); } else editer(c, o); },
       autre: () => { commencer(c); vue = { ecran: 'couche', couche: c }; dessinerCarte(); rendre(); },
       supprimer: () => { if (!confirm('Supprimer « ' + titre(c, o) + ' » et ses pièces jointes ?')) return;
         for (const j of o.pj || []) for (const f of [j.fichier, j.mini]) if (f) fetch('api/sig/fichier?nom=' + encodeURIComponent(f), { method: 'DELETE', headers: { 'X-Karellis': '1' } }).catch(() => {});
@@ -514,6 +566,14 @@
       const c = saisie.couche, o = creer(c, [p]);
       arreter(); vue = { ecran: 'fiche', couche: c, objet: o }; majeur();
       document.querySelector('#onglets button[data-onglet="Sig"]').click();
+      return true;
+    },
+    // clic en vue 3D avec l'outil « Coordonnées » : ouvre la fiche de l'objet touché
+    toucher(p, tol) {
+      const t = proche(p, tol);
+      if (!t) return false;
+      ouvrirFiche(t.c, t.o);
+      document.dispatchEvent(new CustomEvent('point3d', { detail: centre(t.o) }));
       return true;
     },
     trace: () => saisie ? { forme: saisie.couche.type === 'surface' ? 'polygone' : 'ligne', couleur: saisie.couche.couleur === '#ffffff' ? '#0b6bcb' : saisie.couche.couleur } : null,

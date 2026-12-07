@@ -117,7 +117,10 @@ carte.on('click', e => clicOutil(versL93(e.latlng), resolutions[Math.round(carte
 // p : point Lambert 93 ; tol : distance sous laquelle un clic répété est ignoré (second clic d'un double-clic)
 function clicOutil(p, tol) {
   const ll = versLL(p[0], p[1]);
-  if (mode === 'point') return montrerPoint(p, ll);
+  if (mode === 'point') {
+    if (en3d() && window.sig && window.sig.toucher(p, tol * 3)) return;      // en 3D, un clic sur un objet du SIG ouvre sa fiche
+    return montrerPoint(p, ll);
+  }
   if (mode === 'visi') return window.analyses.observateur(p);
   if (mode === 'note') {
     const texte = prompt('Texte de la note :');

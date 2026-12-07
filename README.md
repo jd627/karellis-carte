@@ -100,7 +100,8 @@ Onglet **SIG** : des couches de points, lignes ou surfaces dont on choisit le sy
 (texte, nombre, date, liste de choix, oui/non, texte long). Trois couches sont proposées au départ : Enneigeurs, Réseau neige, Lampadaires.
 
 - « ＋ Ajouter » puis clic sur la carte (double-clic pour finir une ligne ou une surface) ; la fiche s'ouvre pour la saisie.
-- En mode « Coordonnées », un clic sur un objet ouvre sa fiche. « Déplacer » repositionne un point.
+- En mode « Coordonnées », un clic sur un objet ouvre sa fiche, en 2D comme en vue 3D. « Déplacer » repositionne un point.
+- « Modifier le tracé » (lignes et surfaces, carte 2D) : glisser les points, cliquer le milieu d'un segment pour ajouter un sommet, clic droit pour en supprimer un.
 - Couleur selon la valeur d'un champ à liste (par exemple l'état), étiquette sur la carte, légende reprise à l'impression.
 - **Photos géolocalisées** : glisser des photos sur la carte (ou « Ajouter des photos… ») ; la position GPS enregistrée par le téléphone
   place le point, dans la couche « Photos ». Sans position, la photo est posée au centre de la carte, à déplacer.
