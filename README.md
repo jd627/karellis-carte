@@ -61,7 +61,7 @@ dessins et calques sont conservés. Une copie de développement (dépôt git) se
   fois puis gardé dans `donnees/batiments-lidar.bin` (supprimer ce fichier pour le retélécharger). Toits habillés de la photo
   aérienne, façades en bardage bois avec fenêtres (texture dessinée, la même pour tous les bâtiments). Les bâtiments
   portent leur ombre sur le terrain dans le panneau « Ombres », sur la carte comme en 3D.
-  Un bâtiment peut avoir sa propre façade (liste `STYLES` de `public/vue3d.js` : le Kocoon est en bois blond avec attique gris, Arc-en-Ciel en panneaux gris clair).
+  Un bâtiment peut avoir sa propre façade (liste `STYLES` de `public/vue3d.js` : le Kocoon est en bois blond avec attique gris, Arc-en-Ciel en panneaux gris clair, le Forum en bardage rouge à larges baies, le bâtiment des remontées mécaniques vitré).
   Les aménagements plus récents que la photo sont dessinés par-dessus, sur la carte comme en 3D (`public/amenagements.js` :
   la piscine Aquarellis, en chantier sur l'orthophoto de 2025, avec sa plage et ses deux bassins, positions approchées).
   Les toits sont lissés sans effacer les décrochements, davantage sur le toit en vague du Forum (zone `TOITS_COURBES` de

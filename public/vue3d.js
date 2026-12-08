@@ -294,7 +294,7 @@ function construire(b, cols, rows, pas, z, tex, garder) {
 // contour du bâtiment et la hauteur du toit au-dessus du sol. Le toit reprend la photo aérienne, les murs sont unis.
 // Sans ce relevé, on se rabat sur les emprises de la BD TOPO, montées en blocs à hauteur unique (batiments.json).
 let bati = null, donneesBati = null, lidar, donneesPonts;
-const TOITS_COURBES = [[967128, 6464430, 967212, 6464570]];      // le Forum (xmin, ymin, xmax, ymax en Lambert 93)
+const TOITS_COURBES = [[967128, 6464443, 967212, 6464570]];      // le Forum (xmin, ymin, xmax, ymax en Lambert 93)
 const elBati = document.getElementById('v3dBati');
 async function chargerLidar() {
   try {
@@ -342,10 +342,14 @@ const FACADES = {
   bois:  { teinte: [158, 96, 52], lames: true, nez: '#d9d2c4', cadre: '#efe9dc', fenetre: [62, 70, 132, 112] },      // bardage orangé, fenêtre à deux vantaux
   clair: { teinte: [205, 172, 124], lames: true, nez: null, cadre: null, fenetre: [72, 44, 112, 176] },               // bois blond, portes-fenêtres hautes
   zinc:  { teinte: [150, 153, 157], lames: false, nez: null, cadre: null, fenetre: [92, 96, 72, 96] },                // habillage métallique gris, petites baies
-  gris:  { teinte: [180, 175, 180], lames: false, nez: null, cadre: null, fenetre: [56, 62, 144, 118] }               // panneaux gris clair, fenêtres jumelées
+  gris:  { teinte: [180, 175, 180], lames: false, nez: null, cadre: null, fenetre: [56, 62, 144, 118] },              // panneaux gris clair, fenêtres jumelées
+  rouge: { teinte: [176, 72, 40], lames: true, nez: '#e8e2d6', cadre: null, fenetre: [24, 56, 208, 140] },            // bardage rouge orangé, larges baies (commerces)
+  vitre: { teinte: [140, 66, 40], lames: true, nez: null, cadre: null, fenetre: [14, 26, 228, 204] }                  // bois brun-rouge, façade presque entièrement vitrée
 };
 // Bâtiments d'aspect particulier : zone (xmin, ymin, xmax, ymax en Lambert 93), façade, et hauteur d'attique habillée autrement.
 const STYLES = [
+  { nom: 'Remontées mécaniques', zone: [967149, 6464420, 967181, 6464443], facade: 'vitre' },
+  { nom: 'Forum', zone: [967128, 6464443, 967212, 6464570], facade: 'rouge' },
   { nom: 'Kocoon', zone: [966974, 6464578, 967014, 6464620], facade: 'clair', attique: 5.4, facadeAttique: 'zinc' },
   { nom: 'Arc-en-Ciel', zone: [966843, 6464570, 966890, 6464634], facade: 'gris' }
 ];
