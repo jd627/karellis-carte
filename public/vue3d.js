@@ -341,11 +341,13 @@ const TRAVEE = 2.8, ETAGE = 2.7;
 const FACADES = {
   bois:  { teinte: [158, 96, 52], lames: true, nez: '#d9d2c4', cadre: '#efe9dc', fenetre: [62, 70, 132, 112] },      // bardage orangé, fenêtre à deux vantaux
   clair: { teinte: [205, 172, 124], lames: true, nez: null, cadre: null, fenetre: [72, 44, 112, 176] },               // bois blond, portes-fenêtres hautes
-  zinc:  { teinte: [150, 153, 157], lames: false, nez: null, cadre: null, fenetre: [92, 96, 72, 96] }                 // habillage métallique gris, petites baies
+  zinc:  { teinte: [150, 153, 157], lames: false, nez: null, cadre: null, fenetre: [92, 96, 72, 96] },                // habillage métallique gris, petites baies
+  gris:  { teinte: [180, 175, 180], lames: false, nez: null, cadre: null, fenetre: [56, 62, 144, 118] }               // panneaux gris clair, fenêtres jumelées
 };
 // Bâtiments d'aspect particulier : zone (xmin, ymin, xmax, ymax en Lambert 93), façade, et hauteur d'attique habillée autrement.
 const STYLES = [
-  { nom: 'Kocoon', zone: [966974, 6464578, 967014, 6464620], facade: 'clair', attique: 5.4, facadeAttique: 'zinc' }
+  { nom: 'Kocoon', zone: [966974, 6464578, 967014, 6464620], facade: 'clair', attique: 5.4, facadeAttique: 'zinc' },
+  { nom: 'Arc-en-Ciel', zone: [966843, 6464570, 966890, 6464634], facade: 'gris' }
 ];
 const texFacades = {};
 function textureFacade(cle) {
