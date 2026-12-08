@@ -18,13 +18,31 @@ let rendu, scene, camera, controles, maillage, zBase = 0, centre = null, vueInit
 let grille = null;            // { b, cols, rows, pas, z } : pour connaître la hauteur du sol sans lancer de rayon
 let portee = 1, anim = null, boucle = 0;
 const INCL_MAX = Math.PI / 2 - 0.04;      // ne pas passer sous l'horizon
+const N_GRILLE = 1000;                    // nœuds du relief sur le grand côté (le MNT est à 1 m : au-delà d'1 km de large il est allégé)
+const HORIZON = 0xe6eef5;
+const elRelief = document.getElementById('v3dRelief');
+let ciel = null, socle = null, ombre = null;
 
 function initialiser() {
   rendu = new THREE.WebGLRenderer({ antialias: true });
   rendu.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  rendu.setClearColor(0xdfe6ee);
+  rendu.setClearColor(HORIZON);
   el.prepend(rendu.domElement);
   scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(HORIZON, 1, 10);            // brume légère : les lointains s'éclaircissent
+  // ciel : dégradé du bleu au zénith vers l'horizon clair, sol neutre dessous
+  ciel = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+    uniforms: { haut: { value: new THREE.Color(0x4c8fd6) }, horizon: { value: new THREE.Color(HORIZON) }, bas: { value: new THREE.Color(0xc3ccd5) } },
+    vertexShader: 'varying vec3 d; void main() { d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform vec3 haut, horizon, bas; varying vec3 d;
+      void main() { float h = normalize(d).y;
+        vec3 c = h > 0.0 ? mix(horizon, haut, pow(h, 0.6)) : mix(horizon, bas, pow(min(1.0, -h * 2.5), 0.7));
+        gl_FragColor = vec4(c, 1.0);
+        #include <colorspace_fragment>
+      }` }));
+  ciel.renderOrder = -10; ciel.frustumCulled = false;
+  scene.add(ciel);
   camera = new THREE.PerspectiveCamera(45, 1, 1, 100000);
   controles = new OrbitControls(camera, rendu.domElement);
   controles.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };   // Ctrl/Maj + glisser = pivoter
@@ -110,6 +128,7 @@ function image() {
 
   elAiguille.style.transform = `rotate(${Math.atan2(camera.position.x - t.x, camera.position.z - t.z)}rad)`;
   if (aRedessiner) tracer();
+  ciel.position.copy(camera.position);
   rendu.render(scene, camera);
   // étiquettes des mesures, posées à l'écran sur leur point 3D
   const w = el.clientWidth, hh = el.clientHeight;
@@ -122,7 +141,7 @@ function image() {
 
 // Texture : assemblage des tuiles de l'ortho couvrant l'emprise, au meilleur zoom tenant dans la limite de la carte graphique
 async function texture(b) {
-  const O = window.ORTHO, maxi = Math.min(4096, rendu.capabilities.maxTextureSize);
+  const O = window.ORTHO, maxi = Math.min((navigator.deviceMemory || 4) >= 8 ? 8192 : 4096, rendu.capabilities.maxTextureSize);   // image plus fine si l'ordinateur a assez de mémoire
   let z = O.zoomNatif, res = O.res;
   while (z > 0 && Math.max(b.xmax - b.xmin, b.ymax - b.ymin) / res > maxi) { z--; res *= 2; }
   const cv = document.createElement('canvas');
@@ -157,7 +176,7 @@ async function ouvrir() {
   vider(); redimensionner();
   cancelAnimationFrame(boucle); image();
   try {
-    const [rep, tex] = await Promise.all([fetch(`api/relief?xmin=${b.xmin}&ymin=${b.ymin}&xmax=${b.xmax}&ymax=${b.ymax}&n=500`), texture(b)]);
+    const [rep, tex] = await Promise.all([fetch(`api/relief?xmin=${b.xmin}&ymin=${b.ymin}&xmax=${b.xmax}&ymax=${b.ymax}&n=${N_GRILLE}`), texture(b)]);
     if (!rep.ok) throw new Error('serveur ' + rep.status);
     const cols = +rep.headers.get('X-Cols'), rows = +rep.headers.get('X-Rows'), pas = +rep.headers.get('X-Pas');
     const z = new Float32Array(await rep.arrayBuffer());
@@ -181,16 +200,18 @@ function construire(b, cols, rows, pas, z, tex) {
     pos[i * 3] = x - centre.x; pos[i * 3 + 1] = Number.isNaN(v) ? 0 : v - zBase; pos[i * 3 + 2] = centre.y - y;
     uv[i * 2] = (x - b.xmin) / L; uv[i * 2 + 1] = (y - b.ymin) / H;
   }
-  const idx = [];
+  const idx = new Uint32Array((cols - 1) * (rows - 1) * 6); let ni = 0;
+  const valide = new Uint8Array((cols - 1) * (rows - 1));
   for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
     const a = r * cols + c, d = a + 1, e = a + cols, f = e + 1;
     if (Number.isNaN(z[a] + z[d] + z[e] + z[f])) continue;        // pas de facette hors MNT
-    idx.push(a, e, d, d, e, f);
+    valide[r * (cols - 1) + c] = 1;
+    idx[ni++] = a; idx[ni++] = e; idx[ni++] = d; idx[ni++] = d; idx[ni++] = e; idx[ni++] = f;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geo.setIndex(idx);
+  geo.setIndex(new THREE.BufferAttribute(idx.subarray(0, ni), 1));
   geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols * rows * 3).fill(1), 3));   // éclairement (ombres)
   maillage = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, vertexColors: true,
     polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));       // les tracés passent devant le terrain
@@ -199,14 +220,41 @@ function construire(b, cols, rows, pas, z, tex) {
   grille = { b, cols, rows, pas, z };
   emprise3d = b;
 
+  // socle : des parois descendent du bord du relief, la zone se lit comme un bloc et non comme une feuille
+  // (parois sur tous les bords : limite de la zone affichée comme limite du MNT)
+  const prof = -Math.max(L, H) * 0.035, sp = [], sc = [];
+  const pleine = (r, c) => r >= 0 && c >= 0 && r < rows - 1 && c < cols - 1 && valide[r * (cols - 1) + c] === 1;
+  const paroi = (i, j) => {
+    const ax = pos[i * 3], ay = pos[i * 3 + 1], az = pos[i * 3 + 2], bx = pos[j * 3], by = pos[j * 3 + 1], bz = pos[j * 3 + 2];
+    sp.push(ax, ay, az, bx, by, bz, ax, prof, az, bx, by, bz, bx, prof, bz, ax, prof, az);
+    for (const haut of [1, 1, 0, 1, 0, 0]) haut ? sc.push(0.36, 0.33, 0.30) : sc.push(0.17, 0.165, 0.16);
+  };
+  for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
+    if (!valide[r * (cols - 1) + c]) continue;
+    const a = r * cols + c, d = a + 1, e = a + cols, f = e + 1;
+    if (!pleine(r - 1, c)) paroi(a, d);
+    if (!pleine(r + 1, c)) paroi(e, f);
+    if (!pleine(r, c - 1)) paroi(a, e);
+    if (!pleine(r, c + 1)) paroi(d, f);
+  }
+  if (sp.length) {
+    const gs = new THREE.BufferGeometry();
+    gs.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); gs.setAttribute('color', new THREE.Float32BufferAttribute(sc, 3));
+    socle = new THREE.Mesh(gs, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    maillage.add(socle);                             // enfant du terrain : suit l'exagération du relief
+  }
+
   portee = Math.max(L, H);
   camera.near = portee / 3000; camera.far = portee * 20; camera.updateProjectionMatrix();
   controles.minDistance = portee / 150; controles.maxDistance = portee * 3;
+  scene.fog.near = portee * 0.9; scene.fog.far = portee * 9;
+  ciel.scale.setScalar(portee * 10);
   const sol = hauteurSol(0, 0);
   vueInitiale = { cible: new THREE.Vector3(0, sol === null ? (zmax - zmin) / 2 : sol, 0), az: 0, incl: 50 * Math.PI / 180, dist: portee * 0.95 };
   anim = null; appliquer(vueInitiale); controles.update();
   aRedessiner = true;
   habiller();
+  eclairer();
   ombres3D();
 }
 
@@ -214,26 +262,49 @@ function construire(b, cols, rows, pas, z, tex) {
 let emprise3d = null, jetonOmbres = 0;
 async function ombres3D() {
   if (!maillage || !emprise3d) return;
-  const S = window.soleil, col = maillage.geometry.getAttribute('color'), m = maillage, moi = ++jetonOmbres;
-  if (!S || !S.actif) { col.array.fill(1); col.needsUpdate = true; return; }
+  const S = window.soleil, m = maillage, moi = ++jetonOmbres;
+  if (!S || !S.actif) { ombre = null; return eclairer(); }
   try {
     const b = emprise3d;
-    const rep = await fetch(`api/ombres?xmin=${b.xmin}&ymin=${b.ymin}&xmax=${b.xmax}&ymax=${b.ymax}&n=500&az=${S.azGrille}&el=${S.hauteur}`);
+    const rep = await fetch(`api/ombres?xmin=${b.xmin}&ymin=${b.ymin}&xmax=${b.xmax}&ymax=${b.ymax}&n=${N_GRILLE}&az=${S.azGrille}&el=${S.hauteur}`);
     const o = new Uint8Array(await rep.arrayBuffer());
-    if (moi !== jetonOmbres || m !== maillage || o.length * 3 !== col.array.length) return;
-    for (let i = 0; i < o.length; i++) {
-      const s = o[i] / 255;                                // 1 = au soleil ; ombre légèrement bleutée
-      col.array[i * 3] = 0.30 + 0.70 * s; col.array[i * 3 + 1] = 0.33 + 0.67 * s; col.array[i * 3 + 2] = 0.42 + 0.58 * s;
-    }
-    col.needsUpdate = true;
+    if (moi !== jetonOmbres || m !== maillage || o.length !== grille.z.length) return;
+    ombre = o; eclairer();
   } catch (_) {}
 }
+// Éclairement de chaque nœud : ombrage du relief selon l'orientation de la pente (les versants tournés vers la lumière sont
+// éclaircis, les autres assombris, le terrain plat ne change pas), multiplié par les ombres portées quand elles sont affichées.
+// Sans les ombres, la lumière vient du sud-sud-est, comme sur l'orthophoto.
+function eclairer() {
+  if (!maillage || !grille) return;
+  const { cols, rows, pas, z } = grille, col = maillage.geometry.getAttribute('color'), a = col.array, ex = maillage.scale.y;
+  const S = window.soleil, soleil = !!(S && S.actif && ombre), relief = elRelief.checked && !(soleil && S.hauteur <= 0);
+  const az = (soleil ? S.azGrille : 155) * Math.PI / 180, ht = (soleil ? Math.max(3, S.hauteur) : 50) * Math.PI / 180;
+  const lx = Math.sin(az) * Math.cos(ht), ly = Math.sin(ht), lz = -Math.cos(az) * Math.cos(ht);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c, s = soleil ? ombre[i] / 255 : 1;          // 1 = au soleil
+    let f = 1;
+    if (relief && z[i] === z[i]) {
+      const o = z[c > 0 ? i - 1 : i], e = z[c < cols - 1 ? i + 1 : i], n = z[r > 0 ? i - cols : i], su = z[r < rows - 1 ? i + cols : i];
+      const nx = -ex * (e - o) / (2 * pas), nz = -ex * (su - n) / (2 * pas);
+      if (nx === nx && nz === nz) {
+        const ndl = (nx * lx + ly + nz * lz) / Math.sqrt(nx * nx + 1 + nz * nz);
+        f = Math.min(1.3, Math.max(0.5, 1 + 0.85 * (ndl - ly)));
+        f = 1 + (f - 1) * (0.35 + 0.65 * s);                          // à l'ombre, la lumière directe ne modèle presque plus le relief
+      }
+    }
+    a[i * 3] = (0.30 + 0.70 * s) * f; a[i * 3 + 1] = (0.33 + 0.67 * s) * f; a[i * 3 + 2] = (0.42 + 0.58 * s) * f;   // ombre légèrement bleutée
+  }
+  col.needsUpdate = true;
+}
+elRelief.addEventListener('change', eclairer);
 document.addEventListener('soleil', ombres3D);
 
 function vider() {
   if (maillage) { scene.remove(maillage); maillage.geometry.dispose(); maillage.material.map.dispose(); maillage.material.dispose(); maillage = null; }
   if (habillage) { habillage.material.map.dispose(); habillage.material.dispose(); habillage = null; }
-  vueInitiale = null; grille = null; anim = null;
+  if (socle) { socle.geometry.dispose(); socle.material.dispose(); socle = null; }
+  ombre = null; vueInitiale = null; grille = null; anim = null;
   effacerTraces(); vider3(metier);
 }
 function fermer() {
@@ -370,10 +441,35 @@ document.addEventListener('voir3d', e => {
 const rayon = new THREE.Raycaster(), souris = new THREE.Vector2();
 let dernier = 0;
 function viser(e) {
+  if (!maillage) return null;
   const r = rendu.domElement.getBoundingClientRect();
   souris.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
   rayon.setFromCamera(souris, camera);
-  return maillage ? rayon.intersectObject(maillage)[0] : null;
+  // on avance le long du rayon, maille par maille, jusqu'à passer sous le terrain (plus rapide qu'un test sur tous les triangles)
+  const o = rayon.ray.origin, d = rayon.ray.direction, g = grille;
+  const x0 = g.b.xmin - centre.x, x1 = x0 + (g.cols - 1) * g.pas, z0 = centre.y - g.b.ymax, z1 = z0 + (g.rows - 1) * g.pas;
+  let t0 = 0, t1 = camera.far;
+  for (const [p, v, a, b] of [[o.x, d.x, x0, x1], [o.z, d.z, z0, z1]]) {
+    if (Math.abs(v) < 1e-9) { if (p < a || p > b) return null; continue; }
+    const ta = (a - p) / v, tb = (b - p) / v;
+    t0 = Math.max(t0, Math.min(ta, tb)); t1 = Math.min(t1, Math.max(ta, tb));
+  }
+  if (t0 >= t1) return null;
+  const pasT = Math.min(t1 - t0, g.pas * 0.7 / Math.max(1e-6, Math.hypot(d.x, d.z)));
+  const ecart = t => { const h = hauteurSol(o.x + d.x * t, o.z + d.z * t); return h === null ? null : o.y + d.y * t - h; };
+  let avant = null, tAvant = t0;
+  for (let t = t0 + 1e-3; ; t += pasT) {
+    if (t > t1) t = t1 - 1e-3;
+    const v = ecart(t);
+    if (v !== null && v <= 0) {
+      let a = avant === null ? t : tAvant, b = t;                   // affinage entre le dernier point au-dessus et le premier dessous
+      if (avant !== null) for (let k = 0; k < 12; k++) { const m = (a + b) / 2, vm = ecart(m); if (vm === null || vm > 0) a = m; else b = m; }
+      const tt = (a + b) / 2, x = o.x + d.x * tt, z = o.z + d.z * tt, h = hauteurSol(x, z);
+      return h === null ? null : { point: new THREE.Vector3(x, h, z) };
+    }
+    avant = v; tAvant = t;
+    if (t >= t1 - 1e-3) return null;
+  }
 }
 function survol(e) {
   if (!maillage || e.buttons || performance.now() - dernier < 60) return;
@@ -423,7 +519,7 @@ document.querySelectorAll('#vue3d [data-v3d]').forEach(b => b.addEventListener('
 
 elExag.addEventListener('input', () => {
   elExagVal.textContent = nf(parseFloat(elExag.value), 1);
-  if (maillage) { maillage.scale.y = parseFloat(elExag.value); aRedessiner = true; clearTimeout(minuterieHabillage); minuterieHabillage = setTimeout(habiller, 300); }
+  if (maillage) { maillage.scale.y = parseFloat(elExag.value); eclairer(); aRedessiner = true; clearTimeout(minuterieHabillage); minuterieHabillage = setTimeout(habiller, 300); }
 });
 document.getElementById('btn3d').addEventListener('click', () => el.classList.contains('ouverte') ? fermer() : ouvrir());
 document.getElementById('v3dFermer').addEventListener('click', fermer);

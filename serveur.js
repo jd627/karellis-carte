@@ -262,7 +262,7 @@ http.createServer((req, res) => {
     // Grille d'altitudes rééchantillonnée sur une emprise, pour la vue 3D (Float32, ligne nord en premier, NaN hors MNT)
     const q = k => parseFloat(url.searchParams.get(k));
     const xmin = q('xmin'), ymin = q('ymin'), xmax = q('xmax'), ymax = q('ymax');
-    const n = Math.min(700, Math.max(16, q('n') || 400));
+    const n = Math.min(1000, Math.max(16, q('n') || 400));
     if (![xmin, ymin, xmax, ymax].every(isFinite) || xmax <= xmin || ymax <= ymin) return json(res, 400, { erreur: 'emprise invalide' });
     const pas = Math.max(mnt.pas, Math.max(xmax - xmin, ymax - ymin) / n);
     const cols = Math.floor((xmax - xmin) / pas) + 1, rows = Math.floor((ymax - ymin) / pas) + 1;
@@ -358,7 +358,7 @@ http.createServer((req, res) => {
     // Même grille que /api/relief ; un octet par nœud : 255 = au soleil, 0 = à l'ombre.
     const q = k => parseFloat(url.searchParams.get(k));
     const xmin = q('xmin'), ymin = q('ymin'), xmax = q('xmax'), ymax = q('ymax'), az = q('az'), el = q('el');
-    const n = Math.min(700, Math.max(16, q('n') || 400));
+    const n = Math.min(1000, Math.max(16, q('n') || 400));
     if (![xmin, ymin, xmax, ymax, az, el].every(isFinite) || xmax <= xmin || ymax <= ymin) return json(res, 400, { erreur: 'paramètres invalides' });
     const pas = Math.max(mnt.pas, Math.max(xmax - xmin, ymax - ymin) / n);
     const cols = Math.floor((xmax - xmin) / pas) + 1, rows = Math.floor((ymax - ymin) / pas) + 1;

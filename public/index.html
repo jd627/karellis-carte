@@ -126,7 +126,7 @@
   #soleil .info { color: var(--doux); font-size: 12px; margin-top: 5px; }
   .rotation a.boussole svg { width: 22px; height: 22px; margin: 4px; display: block; }
   .rotation a { font-size: 17px; cursor: pointer; user-select: none; }
-  #vue3d { position: absolute; inset: 0; z-index: 2000; background: #dfe6ee; display: none; }
+  #vue3d { position: absolute; inset: 0; z-index: 2000; background: #e6eef5; display: none; }
   #vue3d.ouverte { display: block; }
   #vue3d canvas { display: block; width: 100%; height: 100%; cursor: grab; }
   #vue3d .cadre { position: absolute; background: var(--fond); border: 1px solid var(--bord); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
@@ -206,6 +206,7 @@
   <div class="cadre" id="v3dBarre">
     <b>Vue 3D</b>
     <label>Relief ×<input type="range" id="v3dExag" min="1" max="3" step="0.1" value="1"><output id="v3dExagVal">1,0</output></label>
+    <label title="Éclaircit les versants tournés vers la lumière et assombrit les autres, pour mieux lire les pentes"><input type="checkbox" id="v3dRelief" checked> Ombrage du relief</label>
     <button data-v3d="initiale" title="Revenir à la vue de départ (touche R)">Vue de départ</button>
     <button id="v3dFermer" class="principal" title="Revenir à la carte (Échap)">Retour à la carte</button>
   </div>
