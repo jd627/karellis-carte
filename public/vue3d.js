@@ -320,12 +320,43 @@ async function chargerLidar() {
     return { pas: e.pas, n, dalles: nettes };
   } catch (_) { return null; }
 }
-function poser(mp, mc, tp, tu, m) {
+// Façade : une travée de 2,8 m sur un étage de 2,7 m, répétée. Bardage de bois à lames verticales, fenêtre à deux vantaux,
+// bandeau de plancher — l'allure des villages de vacances des Karellis.
+const TRAVEE = 2.8, ETAGE = 2.7;
+let texFacade = null;
+function textureFacade() {
+  if (texFacade) return texFacade;
+  const T = 256, cv = document.createElement('canvas'); cv.width = cv.height = T;
+  const g = cv.getContext('2d');
+  let graine = 7; const alea = () => (graine = (graine * 16807) % 2147483647) / 2147483647;
+  for (let x = 0; x < T; x += 8) {                               // lames de 9 cm, teintes légèrement différentes
+    const k = 0.86 + alea() * 0.28;
+    g.fillStyle = `rgb(${Math.round(158 * k)},${Math.round(96 * k)},${Math.round(52 * k)})`; g.fillRect(x, 0, 8, T);
+    g.fillStyle = 'rgba(60,30,10,.45)'; g.fillRect(x, 0, 1, T);
+  }
+  for (let i = 0; i < 500; i++) { g.fillStyle = `rgba(${alea() < 0.5 ? '255,220,170' : '50,25,8'},${0.05 + alea() * 0.08})`; g.fillRect(alea() * T, alea() * T, 1, 6 + alea() * 30); }   // veinage
+  g.fillStyle = '#d9d2c4'; g.fillRect(0, T - 14, T, 14);          // nez de plancher
+  g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(0, T - 16, T, 2);
+  const fx = 62, fy = 70, fl = 132, fh = 112;                     // fenêtre : 1,45 m × 1,2 m
+  g.fillStyle = '#efe9dc'; g.fillRect(fx - 4, fy - 4, fl + 8, fh + 8);          // encadrement clair
+  g.fillStyle = '#3a2a1c'; g.fillRect(fx - 2, fy - 2, fl + 4, fh + 4);            // dormant
+  const verre = g.createLinearGradient(0, fy, 0, fy + fh); verre.addColorStop(0, '#5f7f9a'); verre.addColorStop(1, '#22323f');
+  g.fillStyle = verre; g.fillRect(fx, fy, fl, fh);
+  g.fillStyle = 'rgba(255,255,255,.22)'; g.beginPath(); g.moveTo(fx, fy); g.lineTo(fx + fl * 0.55, fy); g.lineTo(fx + fl * 0.2, fy + fh); g.lineTo(fx, fy + fh); g.fill();   // reflet
+  g.fillStyle = '#3a2a1c'; g.fillRect(fx + fl / 2 - 2, fy, 4, fh);                // montant central
+  g.fillStyle = '#cfc8ba'; g.fillRect(fx - 9, fy + fh + 4, fl + 18, 6);           // appui
+  texFacade = new THREE.CanvasTexture(cv);
+  texFacade.colorSpace = THREE.SRGBColorSpace; texFacade.wrapS = texFacade.wrapT = THREE.RepeatWrapping;
+  texFacade.anisotropy = rendu.capabilities.getMaxAnisotropy();
+  return texFacade;
+}
+function poser(mp, mc, mu, tp, tu, m) {
   if (!mp.length && !tp.length) return;
   bati = new THREE.Group();
   const gm = new THREE.BufferGeometry();
   gm.setAttribute('position', new THREE.Float32BufferAttribute(mp, 3)); gm.setAttribute('color', new THREE.Float32BufferAttribute(mc, 3));
-  bati.add(new THREE.Mesh(gm, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+  gm.setAttribute('uv', new THREE.Float32BufferAttribute(mu, 2));
+  bati.add(new THREE.Mesh(gm, new THREE.MeshBasicMaterial({ map: textureFacade(), vertexColors: true, side: THREE.DoubleSide })));
   const gt = new THREE.BufferGeometry();
   gt.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3)); gt.setAttribute('uv', new THREE.Float32BufferAttribute(tu, 2));
   bati.add(new THREE.Mesh(gt, new THREE.MeshBasicMaterial({ map: m.material.map, side: THREE.DoubleSide })));
@@ -352,14 +383,21 @@ async function batir() {
     const h = Math.max(cel(I - 1, J - 1), cel(I, J - 1), cel(I - 1, J), cel(I, J)) / 4, sol = s / m.scale.y;
     return [x, sol + h, z, sol - 1, (I * pas - b.xmin) / L, (-J * pas - b.ymin) / H, h];
   };
-  const mp = [], mc = [], tp = [], tu = [];
+  const mp = [], mc = [], mu = [], tp = [], tu = [];
   const lx = Math.sin(155 * Math.PI / 180), lz = -Math.cos(155 * Math.PI / 180);        // même lumière que l'ombrage du relief
+  // direction d'une façade, arrondie à 7,5° : les fenêtres se suivent le long d'un mur même si son contour est en escalier
+  const repere = (gx, gz) => {
+    const an = Math.round(Math.atan2(gz, gx) / (Math.PI / 24)) * (Math.PI / 24), nx = Math.cos(an), nz = Math.sin(an);
+    return { nx, nz, f: 0.58 + 0.45 * Math.max(0, nx * lx + nz * lz) };                 // (nx, nz) : vers l'extérieur
+  };
+  const face = (R, sommets) => {
+    for (const v of sommets) { const y = v[7] === undefined ? v[1] : v[7]; mp.push(v[0], y, v[2]); mu.push((-v[0] * R.nz + v[2] * R.nx) / TRAVEE, y / ETAGE); mc.push(R.f, R.f, R.f); }
+  };
+  const bas = v => { const w = v.slice(); w[7] = v[3]; return w; };                      // le même nœud, au pied du mur
   const mur = (A, B, I, J) => {
-    let gx = 0, gz = 0;                                 // vers l'intérieur du bâtiment : le mur regarde à l'opposé (les contours en escalier s'éclairent comme un mur droit)
-    for (let dj = -3; dj <= 3; dj++) for (let di = -3; di <= 3; di++) if (cel(I + di, J + dj)) { gx += di; gz += dj; }
-    const l = Math.hypot(gx, gz) || 1, f = 0.56 + 0.4 * Math.max(0, -(gx * lx + gz * lz) / l);
-    mp.push(A[0], A[3], A[2], B[0], B[3], B[2], B[0], B[1], B[2], A[0], A[3], A[2], B[0], B[1], B[2], A[0], A[1], A[2]);
-    for (const y of [0, 0, 1, 0, 1, 1]) { const k = f * (0.82 + 0.18 * y); mc.push(0.80 * k, 0.76 * k, 0.70 * k); }
+    let gx = 0, gz = 0;                                 // somme des mailles bâties voisines : vers l'intérieur du bâtiment
+    for (let dj = -5; dj <= 5; dj++) for (let di = -5; di <= 5; di++) if (cel(I + di, J + dj)) { gx += di; gz += dj; }
+    face(repere(-gx, -gz), [bas(A), bas(B), B, bas(A), B, A]);
   };
   for (const [cle, d] of dalles) {
     const [kx, ky] = cle.split(',').map(Number), I0 = kx * n, J0 = -ky * n;
@@ -372,8 +410,7 @@ async function batir() {
       if (!a || !e || !f || !g) continue;
       if (Math.max(a[6], e[6], f[6], g[6]) - Math.min(a[6], e[6], f[6], g[6]) > 1.2) {
         // décrochement entre deux parties de hauteurs différentes : c'est une façade, pas un toit
-        const gx = a[6] + f[6] - e[6] - g[6], gz = a[6] + e[6] - f[6] - g[6], l = Math.hypot(gx, gz) || 1, k = (0.56 + 0.4 * Math.max(0, (gx * lx + gz * lz) / l)) * 0.95;
-        for (const v of [a, f, e, e, f, g]) { mp.push(v[0], v[1], v[2]); mc.push(0.80 * k, 0.76 * k, 0.70 * k); }
+        face(repere(e[6] + g[6] - a[6] - f[6], f[6] + g[6] - a[6] - e[6]), [a, f, e, e, f, g]);        // tournée vers la partie basse
       } else for (const v of [a, f, e, e, f, g]) { tp.push(v[0], v[1], v[2]); tu.push(v[4], v[5]); }
       if (!cel(I, J - 1)) mur(a, e, I, J);
       if (!cel(I, J + 1)) mur(f, g, I, J);
@@ -381,14 +418,14 @@ async function batir() {
       if (!cel(I + 1, J)) mur(e, g, I, J);
     }
   }
-  poser(mp, mc, tp, tu, m);
+  poser(mp, mc, mu, tp, tu, m);
 }
 async function batirBlocs(m) {
   if (!donneesBati) { try { donneesBati = (await (await fetch('batiments.json')).json()).objets || []; } catch (_) { donneesBati = null; return; } }
   if (m !== maillage || !elBati.checked || bati) return;
   const g = grille, b = g.b, L = b.xmax - b.xmin, H = b.ymax - b.ymin;
   const sol = p => { const h = hauteurSol(p[0] - centre.x, centre.y - p[1]); return h === null ? null : h / m.scale.y; };   // mètres au-dessus du point bas
-  const mp = [], mc = [], tp = [], tu = [];
+  const mp = [], mc = [], mu = [], tp = [], tu = [];
   const lx = Math.sin(155 * Math.PI / 180), lz = -Math.cos(155 * Math.PI / 180);        // même lumière que l'ombrage du relief
   for (const o of donneesBati) {
     let c = o.c;
@@ -398,17 +435,19 @@ async function batirBlocs(m) {
     if (zs.some(v => v === null)) continue;
     const bas = Math.min(...zs) - 0.5, haut = zs.reduce((s, v) => s + v, 0) / zs.length + o.h;
     const P = c.map(p => [p[0] - centre.x, centre.y - p[1]]);
+    let du = 0;
     for (let i = 0; i < P.length; i++) {                                                 // murs
       const A = P[i], B = P[(i + 1) % P.length], dx = B[0] - A[0], dz = B[1] - A[1], l = Math.hypot(dx, dz);
       if (l < 0.05) continue;
       mp.push(A[0], bas, A[1], B[0], bas, B[1], B[0], haut, B[1], A[0], bas, A[1], B[0], haut, B[1], A[0], haut, A[1]);
       const f = 0.62 + 0.3 * Math.abs(dz * lx - dx * lz) / l;                            // façade plus claire face à la lumière (sens du contour inconnu)
-      for (const y of [0, 0, 1, 0, 1, 1]) { const k = f * (0.8 + 0.2 * y); mc.push(0.80 * k, 0.76 * k, 0.70 * k); }
+      for (const [u, y] of [[du, bas], [du + l, bas], [du + l, haut], [du, bas], [du + l, haut], [du, haut]]) { mu.push(u / TRAVEE, y / ETAGE); mc.push(f + 0.2, f + 0.2, f + 0.2); }
+      du += l;
     }
     const tri = THREE.ShapeUtils.triangulateShape(P.map(q => new THREE.Vector2(q[0], q[1])), []);
     for (const t of tri) for (const i of t) { tp.push(P[i][0], haut, P[i][1]); tu.push((c[i][0] - b.xmin) / L, (c[i][1] - b.ymin) / H); }
   }
-  poser(mp, mc, tp, tu, m);
+  poser(mp, mc, mu, tp, tu, m);
 }
 elBati.addEventListener('change', batir);
 

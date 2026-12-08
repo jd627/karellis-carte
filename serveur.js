@@ -270,7 +270,28 @@ function batiments() {
 // BD TOPO sont téléchargées une fois, puis gardées dans batiments-lidar.bin (le supprimer pour les retélécharger).
 // Fichier : longueur de l'en-tête (4 octets), en-tête JSON { pas, cote, dalles: [{ kx, ky, debut }] }, puis un octet par maille
 // (hauteur en quarts de mètre, 0 = pas de bâtiment), ligne nord en premier ; la dalle (kx, ky) a son coin nord-ouest en (kx, ky) × 200 m.
-let attenteLidar = null;
+let attenteLidar = null, ZS = null;
+// Surface pour les ombres : le terrain, relevé de la hauteur des bâtiments là où le LiDAR en connaît (sinon le terrain seul).
+function surface() {
+  if (ZS) return ZS;
+  const fichier = path.join(DONNEES, 'batiments-lidar.bin');
+  if (!fs.existsSync(fichier)) return Z;
+  try {
+    const b = fs.readFileSync(fichier), long = b.readUInt32LE(0), e = JSON.parse(b.subarray(4, 4 + long)), n = Math.round(e.cote / e.pas);
+    const haut = new Uint8Array(mnt.ncols * mnt.nrows);
+    for (const d of e.dalles) {
+      const g = b.subarray(4 + long + d.debut, 4 + long + d.debut + n * n);
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+        const v = g[r * n + c]; if (!v) continue;
+        const cc = Math.round((d.kx * n + c + 0.5) * e.pas - mnt.xOuest), rr = Math.round(mnt.yNord - (d.ky * e.cote - (r + 0.5) * e.pas));
+        if (cc >= 0 && rr >= 0 && cc < mnt.ncols && rr < mnt.nrows && v > haut[rr * mnt.ncols + cc]) haut[rr * mnt.ncols + cc] = v;
+      }
+    }
+    const s = new Float32Array(Z);
+    for (let i = 0; i < s.length; i++) if (haut[i]) s[i] += haut[i] / 4;
+    return (ZS = s);
+  } catch (_) { return Z; }
+}
 async function dalleIGN(couche, x0, y1, n, pas) {
   const r = await fetch('https://data.geopf.fr/wms-r?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&STYLES=&CRS=EPSG:2154&FORMAT=image/geotiff' +
     `&LAYERS=${couche}&BBOX=${x0},${y1 - n * pas},${x0 + n * pas},${y1}&WIDTH=${n}&HEIGHT=${n}`, { headers: { 'User-Agent': 'carte-locale/1.0' } });
@@ -313,7 +334,7 @@ function batimentsLidar() {
     const entete = Buffer.from(JSON.stringify({ date: new Date().toISOString().slice(0, 10), source: 'IGN LiDAR HD (Licence Ouverte Etalab 2.0)', pas: PAS, cote: COTE, dalles }));
     const long = Buffer.alloc(4); long.writeUInt32LE(entete.length);
     const d = Buffer.concat([long, entete, ...morceaux]);
-    fs.writeFileSync(fichier, d);
+    fs.writeFileSync(fichier, d); ZS = null;
     return d;
   })().finally(() => { attenteLidar = null; });
   return attenteLidar;
@@ -447,18 +468,19 @@ http.createServer((req, res) => {
     const cols = Math.floor((xmax - xmin) / pas) + 1, rows = Math.floor((ymax - ymin) / pas) + 1;
     const g = new Uint8Array(cols * rows);
     if (el > 0) {
+      const S = surface();                                  // terrain + bâtiments
       const dx = Math.sin(az * Math.PI / 180), dy = Math.cos(az * Math.PI / 180), pente = Math.tan(el * Math.PI / 180);
       for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
         const x = xmin + c * pas, y = ymax - r * pas, z0 = altitude(x, y);
         if (z0 === null) { g[r * cols + c] = 255; continue; }
         let exces = -Infinity;
-        // on remonte vers le soleil : le point est à l'ombre si le terrain dépasse le rayon
+        // on remonte vers le soleil : le point est à l'ombre si le terrain ou un bâtiment dépasse le rayon
         for (let t = 1.5; ; t = t * 1.02 + 1) {
           const rayon = z0 + 0.3 + t * pente;
           if (rayon > mnt.zmax) break;
           const cc = Math.round(x + dx * t - mnt.xOuest), rr = Math.round(mnt.yNord - (y + dy * t));
           if (cc < 0 || rr < 0 || cc >= mnt.ncols || rr >= mnt.nrows) break;
-          const v = Z[rr * mnt.ncols + cc];
+          const v = S[rr * mnt.ncols + cc];
           if (v !== v) continue;
           if (v - rayon > exces) { exces = v - rayon; if (exces > 0.5) break; }
         }

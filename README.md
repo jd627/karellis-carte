@@ -59,7 +59,8 @@ dessins et calques sont conservés. Une copie de développement (dépôt git) se
   Les immeubles et les maisons sont dessinés en volume (case « Bâtiments ») avec leur forme réelle : contour, hauteurs,
   gradins et pentes de toit viennent du relevé LiDAR HD de l'IGN (mailles de 50 cm, Licence Ouverte Etalab), téléchargé une
   fois puis gardé dans `donnees/batiments-lidar.bin` (supprimer ce fichier pour le retélécharger). Toits habillés de la photo
-  aérienne, façades unies. Sans ce relevé, blocs à hauteur unique d'après la BD TOPO (`donnees/batiments.json`).
+  aérienne, façades en bardage bois avec fenêtres (texture dessinée, la même pour tous les bâtiments). Les bâtiments
+  portent leur ombre sur le terrain dans le panneau « Ombres », sur la carte comme en 3D. Sans ce relevé, blocs à hauteur unique d'après la BD TOPO (`donnees/batiments.json`).
 
 Les distances et surfaces « horizontales » sont calculées en plan dans le Lambert 93 (comme sur un plan de géomètre).
 Les valeurs « suivant le terrain » tiennent compte du relief grâce au MNT 1 m.
