@@ -62,7 +62,7 @@ def main():
     if '--donnees' in sys.argv:
         src = os.path.join(RACINE, 'donnees'); cible = os.path.join(DIST, 'CarteKarellis-donnees.zip'); n = 0
         with zipfile.ZipFile(cible, 'w', zipfile.ZIP_STORED) as z:          # les tuiles JPEG sont déjà compressées
-            for nom in ('mnt.json', 'mnt.bin', 'pistes.json', 'chemins.json', 'batiments.json'):
+            for nom in ('mnt.json', 'mnt.bin', 'pistes.json', 'chemins.json', 'batiments.json', 'batiments-lidar.bin'):
                 if os.path.exists(os.path.join(src, nom)): z.write(os.path.join(src, nom), nom, zipfile.ZIP_DEFLATED)
             for d, _, fs in os.walk(os.path.join(src, 'tuiles')):
                 for f in fs: p = os.path.join(d, f); z.write(p, os.path.relpath(p, src).replace(os.sep, '/')); n += 1

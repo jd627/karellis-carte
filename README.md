@@ -56,9 +56,10 @@ dessins et calques sont conservés. Une copie de développement (dépôt git) se
   Rendu : relief jusqu'à 1 000 points de côté (maille de 1 m quand la zone fait moins d'1 km), ciel et brume légère,
   socle sous le bord de la zone, et « Ombrage du relief » (case à cocher) qui éclaircit les versants tournés vers la
   lumière — vers le soleil choisi quand les ombres sont affichées. Plus la zone ouverte est petite, plus l'image est nette.
-  Les immeubles et les maisons sont dessinés en volume (case « Bâtiments ») : emprises et hauteurs de la BD TOPO de l'IGN
-  (Licence Ouverte Etalab), téléchargées une fois puis gardées dans `donnees/batiments.json` (supprimer ce fichier pour
-  les retélécharger). Toits plats habillés de la photo aérienne, façades unies.
+  Les immeubles et les maisons sont dessinés en volume (case « Bâtiments ») avec leur forme réelle : contour, hauteurs,
+  gradins et pentes de toit viennent du relevé LiDAR HD de l'IGN (mailles de 50 cm, Licence Ouverte Etalab), téléchargé une
+  fois puis gardé dans `donnees/batiments-lidar.bin` (supprimer ce fichier pour le retélécharger). Toits habillés de la photo
+  aérienne, façades unies. Sans ce relevé, blocs à hauteur unique d'après la BD TOPO (`donnees/batiments.json`).
 
 Les distances et surfaces « horizontales » sont calculées en plan dans le Lambert 93 (comme sur un plan de géomètre).
 Les valeurs « suivant le terrain » tiennent compte du relief grâce au MNT 1 m.

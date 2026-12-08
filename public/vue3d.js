@@ -290,14 +290,100 @@ function construire(b, cols, rows, pas, z, tex, garder) {
 }
 
 // ---------- Bâtiments en volume ----------
-// Emprises et hauteurs de la BD TOPO (fichier batiments.json fourni par le serveur). Les murs partent du point le plus bas du
-// terrain sous le bâtiment ; le toit, plat, est à la hauteur indiquée au-dessus du terrain moyen et reprend la photo aérienne.
-let bati = null, donneesBati = null;
+// Formes réelles tirées du LiDAR HD de l'IGN (fichier batiments-lidar.bin fourni par le serveur) : par mailles de 50 cm, le
+// contour du bâtiment et la hauteur du toit au-dessus du sol. Le toit reprend la photo aérienne, les murs sont unis.
+// Sans ce relevé, on se rabat sur les emprises de la BD TOPO, montées en blocs à hauteur unique (batiments.json).
+let bati = null, donneesBati = null, lidar;
 const elBati = document.getElementById('v3dBati');
+async function chargerLidar() {
+  try {
+    const rep = await fetch('batiments-lidar.bin');
+    if (!rep.ok) return null;
+    const buf = await rep.arrayBuffer(), long = new DataView(buf).getUint32(0, true);
+    const e = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, long))), n = Math.round(e.cote / e.pas), dalles = new Map();
+    for (const d of e.dalles) dalles.set(d.kx + ',' + d.ky, new Uint8Array(buf, 4 + long + d.debut, n * n));
+    // les mailles du bord d'un toit sont souvent plus basses (mélange toit / sol) : chaque maille prend la plus grande hauteur de
+    // ses voisines, ce qui donne des bords et des décrochements nets
+    const brut = (I, J) => { const tx = Math.floor(I / n), ty = Math.floor(J / n), d = dalles.get(tx + ',' + (-ty)); return d ? d[(J - ty * n) * n + (I - tx * n)] : 0; };
+    const nettes = new Map();
+    for (const [cle, d] of dalles) {
+      const [kx, ky] = cle.split(',').map(Number), I0 = kx * n, J0 = -ky * n, s = new Uint8Array(n * n);
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+        if (!d[r * n + c]) continue;
+        let v = 0;
+        if (r > 0 && c > 0 && r < n - 1 && c < n - 1) { for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) { const w = d[(r + q) * n + c + p]; if (w > v) v = w; } }
+        else for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) { const w = brut(I0 + c + p, J0 + r + q); if (w > v) v = w; }
+        s[r * n + c] = v;
+      }
+      nettes.set(cle, s);
+    }
+    return { pas: e.pas, n, dalles: nettes };
+  } catch (_) { return null; }
+}
+function poser(mp, mc, tp, tu, m) {
+  if (!mp.length && !tp.length) return;
+  bati = new THREE.Group();
+  const gm = new THREE.BufferGeometry();
+  gm.setAttribute('position', new THREE.Float32BufferAttribute(mp, 3)); gm.setAttribute('color', new THREE.Float32BufferAttribute(mc, 3));
+  bati.add(new THREE.Mesh(gm, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+  const gt = new THREE.BufferGeometry();
+  gt.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3)); gt.setAttribute('uv', new THREE.Float32BufferAttribute(tu, 2));
+  bati.add(new THREE.Mesh(gt, new THREE.MeshBasicMaterial({ map: m.material.map, side: THREE.DoubleSide })));
+  m.add(bati);                                       // enfant du terrain : suit l'exagération du relief
+}
 async function batir() {
   if (bati) { bati.parent && bati.parent.remove(bati); bati.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); }); bati = null; }
   if (!maillage || !elBati.checked) return;
   const m = maillage;
+  if (lidar === undefined) { const l = await chargerLidar(); if (lidar === undefined) lidar = l; }
+  if (m !== maillage || !elBati.checked || bati) return;
+  if (!lidar) return batirBlocs(m);
+  const { pas, n, dalles } = lidar, b = grille.b, L = b.xmax - b.xmin, H = b.ymax - b.ymin;
+  // mailles repérées par (I, J) : I vers l'est, J vers le sud ; le nœud (I, J) est le coin nord-ouest de la maille, en x = I × pas, y = −J × pas
+  let dtx = null, dty = null, dd = null;                 // dernière dalle lue : les mailles voisines sont presque toujours dans la même
+  const cel = (I, J) => {
+    const tx = Math.floor(I / n), ty = Math.floor(J / n);
+    if (tx !== dtx || ty !== dty) { dtx = tx; dty = ty; dd = dalles.get(tx + ',' + (-ty)) || null; }
+    return dd ? dd[(J - ty * n) * n + (I - tx * n)] : 0;
+  };
+  const noeud = (I, J) => {                             // [x, y, z] du toit en ce nœud (y en mètres au-dessus du point bas, non exagéré), et le sol
+    const x = I * pas - centre.x, z = centre.y + J * pas, s = hauteurSol(x, z);
+    if (s === null) return null;
+    const h = Math.max(cel(I - 1, J - 1), cel(I, J - 1), cel(I - 1, J), cel(I, J)) / 4, sol = s / m.scale.y;
+    return [x, sol + h, z, sol - 1, (I * pas - b.xmin) / L, (-J * pas - b.ymin) / H, h];
+  };
+  const mp = [], mc = [], tp = [], tu = [];
+  const lx = Math.sin(155 * Math.PI / 180), lz = -Math.cos(155 * Math.PI / 180);        // même lumière que l'ombrage du relief
+  const mur = (A, B, I, J) => {
+    let gx = 0, gz = 0;                                 // vers l'intérieur du bâtiment : le mur regarde à l'opposé (les contours en escalier s'éclairent comme un mur droit)
+    for (let dj = -3; dj <= 3; dj++) for (let di = -3; di <= 3; di++) if (cel(I + di, J + dj)) { gx += di; gz += dj; }
+    const l = Math.hypot(gx, gz) || 1, f = 0.56 + 0.4 * Math.max(0, -(gx * lx + gz * lz) / l);
+    mp.push(A[0], A[3], A[2], B[0], B[3], B[2], B[0], B[1], B[2], A[0], A[3], A[2], B[0], B[1], B[2], A[0], A[1], A[2]);
+    for (const y of [0, 0, 1, 0, 1, 1]) { const k = f * (0.82 + 0.18 * y); mc.push(0.80 * k, 0.76 * k, 0.70 * k); }
+  };
+  for (const [cle, d] of dalles) {
+    const [kx, ky] = cle.split(',').map(Number), I0 = kx * n, J0 = -ky * n;
+    if ((I0 + n) * pas < b.xmin || I0 * pas > b.xmax || -J0 * pas < b.ymin || -(J0 + n) * pas > b.ymax) continue;
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+      if (!d[r * n + c]) continue;
+      const I = I0 + c, J = J0 + r, x = (I + 0.5) * pas, y = -(J + 0.5) * pas;
+      if (x < b.xmin || x > b.xmax || y < b.ymin || y > b.ymax) continue;
+      const a = noeud(I, J), e = noeud(I + 1, J), f = noeud(I, J + 1), g = noeud(I + 1, J + 1);
+      if (!a || !e || !f || !g) continue;
+      if (Math.max(a[6], e[6], f[6], g[6]) - Math.min(a[6], e[6], f[6], g[6]) > 1.2) {
+        // décrochement entre deux parties de hauteurs différentes : c'est une façade, pas un toit
+        const gx = a[6] + f[6] - e[6] - g[6], gz = a[6] + e[6] - f[6] - g[6], l = Math.hypot(gx, gz) || 1, k = (0.56 + 0.4 * Math.max(0, (gx * lx + gz * lz) / l)) * 0.95;
+        for (const v of [a, f, e, e, f, g]) { mp.push(v[0], v[1], v[2]); mc.push(0.80 * k, 0.76 * k, 0.70 * k); }
+      } else for (const v of [a, f, e, e, f, g]) { tp.push(v[0], v[1], v[2]); tu.push(v[4], v[5]); }
+      if (!cel(I, J - 1)) mur(a, e, I, J);
+      if (!cel(I, J + 1)) mur(f, g, I, J);
+      if (!cel(I - 1, J)) mur(a, f, I, J);
+      if (!cel(I + 1, J)) mur(e, g, I, J);
+    }
+  }
+  poser(mp, mc, tp, tu, m);
+}
+async function batirBlocs(m) {
   if (!donneesBati) { try { donneesBati = (await (await fetch('batiments.json')).json()).objets || []; } catch (_) { donneesBati = null; return; } }
   if (m !== maillage || !elBati.checked || bati) return;
   const g = grille, b = g.b, L = b.xmax - b.xmin, H = b.ymax - b.ymin;
@@ -322,15 +408,7 @@ async function batir() {
     const tri = THREE.ShapeUtils.triangulateShape(P.map(q => new THREE.Vector2(q[0], q[1])), []);
     for (const t of tri) for (const i of t) { tp.push(P[i][0], haut, P[i][1]); tu.push((c[i][0] - b.xmin) / L, (c[i][1] - b.ymin) / H); }
   }
-  if (!mp.length) return;
-  bati = new THREE.Group();
-  const gm = new THREE.BufferGeometry();
-  gm.setAttribute('position', new THREE.Float32BufferAttribute(mp, 3)); gm.setAttribute('color', new THREE.Float32BufferAttribute(mc, 3));
-  bati.add(new THREE.Mesh(gm, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
-  const gt = new THREE.BufferGeometry();
-  gt.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3)); gt.setAttribute('uv', new THREE.Float32BufferAttribute(tu, 2));
-  bati.add(new THREE.Mesh(gt, new THREE.MeshBasicMaterial({ map: m.material.map, side: THREE.DoubleSide })));
-  m.add(bati);                                       // enfant du terrain : suit l'exagération du relief
+  poser(mp, mc, tp, tu, m);
 }
 elBati.addEventListener('change', batir);
 

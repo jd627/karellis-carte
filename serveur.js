@@ -265,6 +265,59 @@ function batiments() {
   })().finally(() => { attenteBatiments = null; });
   return attenteBatiments;
 }
+// Formes réelles des bâtiments d'après le LiDAR HD de l'IGN : là où le relevé classe les points en « bâtiment », on garde la
+// hauteur au-dessus du sol (modèle numérique de hauteur), par mailles de 50 cm. Les dalles de 200 m contenant un bâtiment de la
+// BD TOPO sont téléchargées une fois, puis gardées dans batiments-lidar.bin (le supprimer pour les retélécharger).
+// Fichier : longueur de l'en-tête (4 octets), en-tête JSON { pas, cote, dalles: [{ kx, ky, debut }] }, puis un octet par maille
+// (hauteur en quarts de mètre, 0 = pas de bâtiment), ligne nord en premier ; la dalle (kx, ky) a son coin nord-ouest en (kx, ky) × 200 m.
+let attenteLidar = null;
+async function dalleIGN(couche, x0, y1, n, pas) {
+  const r = await fetch('https://data.geopf.fr/wms-r?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&STYLES=&CRS=EPSG:2154&FORMAT=image/geotiff' +
+    `&LAYERS=${couche}&BBOX=${x0},${y1 - n * pas},${x0 + n * pas},${y1}&WIDTH=${n}&HEIGHT=${n}`, { headers: { 'User-Agent': 'carte-locale/1.0' } });
+  if (!r.ok || !/tiff/.test(r.headers.get('content-type') || '')) throw new Error('service IGN ' + r.status);
+  const b = Buffer.from(await r.arrayBuffer());
+  if (b.readUInt16LE(0) !== 0x4949) throw new Error('image IGN illisible');
+  const ifd = b.readUInt32LE(4), nb = b.readUInt16LE(ifd), t = {};
+  for (let i = 0; i < nb; i++) { const o = ifd + 2 + i * 12; t[b.readUInt16LE(o)] = { n: b.readUInt32LE(o + 4), v: b.readUInt16LE(o + 2) === 3 ? b.readUInt16LE(o + 8) : b.readUInt32LE(o + 8) }; }
+  if (t[259].v !== 1 || t[273].n !== 1 || t[256].v !== n || t[257].v !== n) throw new Error('image IGN inattendue');
+  return { d: b.subarray(t[273].v), canaux: t[277].v };
+}
+function batimentsLidar() {
+  const fichier = path.join(DONNEES, 'batiments-lidar.bin');
+  if (fs.existsSync(fichier)) return fs.promises.readFile(fichier);
+  if (!attenteLidar) attenteLidar = (async () => {
+    const COTE = 200, PAS = 0.5, N = COTE / PAS, cles = new Set();
+    for (const o of JSON.parse(await batiments()).objets) {
+      const xs = o.c.map(p => p[0]), ys = o.c.map(p => p[1]);
+      for (let kx = Math.floor((Math.min(...xs) - 5) / COTE); kx <= Math.floor((Math.max(...xs) + 5) / COTE); kx++)
+        for (let ky = Math.ceil((Math.min(...ys) - 5) / COTE); ky <= Math.ceil((Math.max(...ys) + 5) / COTE); ky++) cles.add(kx + ',' + ky);
+    }
+    const dalles = [], morceaux = [], file = [...cles];
+    const ouvrier = async () => {
+      for (let cle; (cle = file.pop());) {
+        const [kx, ky] = cle.split(',').map(Number);
+        const [cl, mnh] = await Promise.all([dalleIGN('IGNF_LIDAR-HD_CLASS', kx * COTE, ky * COTE, N, PAS), dalleIGN('IGNF_LIDAR-HD_MNH_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93', kx * COTE, ky * COTE, N, PAS)]);
+        const g = Buffer.alloc(N * N); let plein = 0;
+        for (let i = 0; i < N * N; i++) {
+          const o = i * cl.canaux;
+          if (cl.d[o] !== 180 || cl.d[o + 1] !== 20 || cl.d[o + 2] !== 20) continue;            // couleur de la classe « bâtiment »
+          const h = mnh.d.readFloatLE(i * 4);
+          if (h >= 1.5 && h < 80) { g[i] = Math.min(255, Math.round(h * 4)); plein++; }
+        }
+        if (plein > 15) { dalles.push({ kx, ky }); morceaux.push(g); }
+      }
+    };
+    await Promise.all([ouvrier(), ouvrier(), ouvrier(), ouvrier()]);
+    if (!dalles.length) throw new Error('aucun bâtiment dans le relevé LiDAR');
+    dalles.forEach((d, i) => { d.debut = i * N * N; });
+    const entete = Buffer.from(JSON.stringify({ date: new Date().toISOString().slice(0, 10), source: 'IGN LiDAR HD (Licence Ouverte Etalab 2.0)', pas: PAS, cote: COTE, dalles }));
+    const long = Buffer.alloc(4); long.writeUInt32LE(entete.length);
+    const d = Buffer.concat([long, entete, ...morceaux]);
+    fs.writeFileSync(fichier, d);
+    return d;
+  })().finally(() => { attenteLidar = null; });
+  return attenteLidar;
+}
 function envoyerFichier(res, base, rel, cache) {
   const f = path.normalize(path.join(base, rel));
   if (!f.startsWith(base + path.sep)) { res.writeHead(403); return res.end(); }
@@ -500,6 +553,8 @@ http.createServer((req, res) => {
     return maj.installer().then(r => { json(res, 200, r); setTimeout(() => process.exit(75), 400); },      // code 75 : le lanceur redémarre le serveur
       e => json(res, 500, { erreur: e.message }));
   }
+  if (chemin === '/batiments-lidar.bin') return batimentsLidar().then(d => { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'gzip', 'Cache-Control': 'no-cache' }); res.end(require('zlib').gzipSync(d)); },
+    e => json(res, 502, { erreur: e.message }));
   if (chemin === '/batiments.json') return batiments().then(d => { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' }); res.end(d); },
     e => json(res, 502, { erreur: e.message }));
   if (chemin === '/pistes.json' || chemin === '/chemins.json') return envoyerFichier(res, DONNEES, chemin.slice(1), 'no-cache');
