@@ -293,7 +293,8 @@ function construire(b, cols, rows, pas, z, tex, garder) {
 // Formes réelles tirées du LiDAR HD de l'IGN (fichier batiments-lidar.bin fourni par le serveur) : par mailles de 50 cm, le
 // contour du bâtiment et la hauteur du toit au-dessus du sol. Le toit reprend la photo aérienne, les murs sont unis.
 // Sans ce relevé, on se rabat sur les emprises de la BD TOPO, montées en blocs à hauteur unique (batiments.json).
-let bati = null, donneesBati = null, lidar;
+let bati = null, donneesBati = null, lidar, donneesPonts;
+const TOITS_COURBES = [[967128, 6464430, 967212, 6464570]];      // le Forum (xmin, ymin, xmax, ymax en Lambert 93)
 const elBati = document.getElementById('v3dBati');
 async function chargerLidar() {
   try {
@@ -302,22 +303,36 @@ async function chargerLidar() {
     const buf = await rep.arrayBuffer(), long = new DataView(buf).getUint32(0, true);
     const e = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, long))), n = Math.round(e.cote / e.pas), dalles = new Map();
     for (const d of e.dalles) dalles.set(d.kx + ',' + d.ky, new Uint8Array(buf, 4 + long + d.debut, n * n));
-    // les mailles du bord d'un toit sont souvent plus basses (mélange toit / sol) : chaque maille prend la plus grande hauteur de
-    // ses voisines, ce qui donne des bords et des décrochements nets
-    const brut = (I, J) => { const tx = Math.floor(I / n), ty = Math.floor(J / n), d = dalles.get(tx + ',' + (-ty)); return d ? d[(J - ty * n) * n + (I - tx * n)] : 0; };
-    const nettes = new Map();
-    for (const [cle, d] of dalles) {
-      const [kx, ky] = cle.split(',').map(Number), I0 = kx * n, J0 = -ky * n, s = new Uint8Array(n * n);
-      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
-        if (!d[r * n + c]) continue;
-        let v = 0;
-        if (r > 0 && c > 0 && r < n - 1 && c < n - 1) { for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) { const w = d[(r + q) * n + c + p]; if (w > v) v = w; } }
-        else for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) { const w = brut(I0 + c + p, J0 + r + q); if (w > v) v = w; }
-        s[r * n + c] = v;
+    // accès à une maille par ses indices (I vers l'est, J vers le sud), toutes dalles confondues
+    const acces = carte => { let dtx = null, dty = null, dd = null; return (I, J) => {
+      const tx = Math.floor(I / n), ty = Math.floor(J / n);
+      if (tx !== dtx || ty !== dty) { dtx = tx; dty = ty; dd = carte.get(tx + ',' + (-ty)) || null; }
+      return dd ? dd[(J - ty * n) * n + (I - tx * n)] : 0;
+    }; };
+    const passe = (source, calcul) => {
+      const lire = acces(source), sortie = new Map();
+      for (const [cle, d] of source) {
+        const [kx, ky] = cle.split(',').map(Number), I0 = kx * n, J0 = -ky * n, r2 = new Float32Array(n * n);
+        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (d[r * n + c]) r2[r * n + c] = calcul(lire, I0 + c, J0 + r, d[r * n + c]);
+        sortie.set(cle, r2);
       }
-      nettes.set(cle, s);
-    }
-    return { pas: e.pas, n, dalles: nettes };
+      return sortie;
+    };
+    // 1. les mailles du bord d'un toit sont souvent plus basses (mélange toit / sol) : chaque maille prend la plus grande hauteur
+    //    de ses voisines, ce qui donne des bords et des décrochements nets
+    let h = passe(dalles, (lire, I, J) => { let v = 0; for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) { const w = lire(I + p, J + q); if (w > v) v = w; } return v; });
+    // 2. lissage qui respecte les décrochements : moyenne des mailles voisines de hauteur proche. Léger partout (pans de toit
+    //    réguliers), appuyé sur les toits en courbe continue comme la vague du Forum.
+    const dansZone = (I, J) => { const x = (I + 0.5) * e.pas, y = -(J + 0.5) * e.pas; return TOITS_COURBES.some(z => x > z[0] && y > z[1] && x < z[2] && y < z[3]); };
+    const lisser = (rayon, ecart, ou) => (lire, I, J, v) => {
+      if (ou && !ou(I, J)) return v;
+      let somme = 0, nb = 0;
+      for (let q = -rayon; q <= rayon; q++) for (let p = -rayon; p <= rayon; p++) { const w = lire(I + p, J + q); if (w && Math.abs(w - v) <= ecart) { somme += w; nb++; } }
+      return somme / nb;
+    };
+    h = passe(h, lisser(2, 3));
+    for (let k = 0; k < 2; k++) h = passe(h, lisser(6, 10, dansZone));
+    return { pas: e.pas, n, dalles: h, cel: acces(h) };
   } catch (_) { return null; }
 }
 // Façade : une travée de 2,8 m sur un étage de 2,7 m, répétée. Bardage de bois à lames verticales, fenêtre à deux vantaux,
@@ -371,12 +386,7 @@ async function batir() {
   if (!lidar) return batirBlocs(m);
   const { pas, n, dalles } = lidar, b = grille.b, L = b.xmax - b.xmin, H = b.ymax - b.ymin;
   // mailles repérées par (I, J) : I vers l'est, J vers le sud ; le nœud (I, J) est le coin nord-ouest de la maille, en x = I × pas, y = −J × pas
-  let dtx = null, dty = null, dd = null;                 // dernière dalle lue : les mailles voisines sont presque toujours dans la même
-  const cel = (I, J) => {
-    const tx = Math.floor(I / n), ty = Math.floor(J / n);
-    if (tx !== dtx || ty !== dty) { dtx = tx; dty = ty; dd = dalles.get(tx + ',' + (-ty)) || null; }
-    return dd ? dd[(J - ty * n) * n + (I - tx * n)] : 0;
-  };
+  const cel = lidar.cel;
   const noeud = (I, J) => {                             // [x, y, z] du toit en ce nœud (y en mètres au-dessus du point bas, non exagéré), et le sol
     const x = I * pas - centre.x, z = centre.y + J * pas, s = hauteurSol(x, z);
     if (s === null) return null;
@@ -419,6 +429,58 @@ async function batir() {
     }
   }
   poser(mp, mc, mu, tp, tu, m);
+  batirPonts(m);
+}
+// Ponts et passerelles (OpenStreetMap, fichier ponts.json) : un tablier tendu entre les deux appuis, à la hauteur du terrain
+// ou du bâtiment rejoint, avec garde-corps ; les passerelles piétonnes de la station sont couvertes d'un toit.
+async function batirPonts(m) {
+  if (donneesPonts === undefined) {
+    let d = null;
+    try { const rep = await fetch('ponts.json'); if (rep.ok) d = (await rep.json()).objets || null; } catch (_) {}
+    if (donneesPonts === undefined) donneesPonts = d ? d.map(o => ({ sorte: o.sorte, c: o.c.map(q => { const p = crs.project(L.latLng(q[1], q[0])); return [p.x, p.y]; }) })) : null;
+  }
+  if (m !== maillage || !elBati.checked || !donneesPonts) return;
+  const b = grille.b, op = [], oc = [];
+  const terrain = p => { const s = hauteurSol(p[0] - centre.x, centre.y - p[1]); return s === null ? null : s / m.scale.y; };
+  const dessus = p => { const t = terrain(p); return t === null ? null : t + (lidar ? lidar.cel(Math.floor(p[0] / lidar.pas), Math.floor(-p[1] / lidar.pas)) / 4 : 0); };
+  const quad = (A, B, C, D, col) => { for (const v of [A, B, C, A, C, D]) { op.push(v[0] - centre.x, v[2], centre.y - v[1]); oc.push(col[0], col[1], col[2]); } };
+  for (const o of donneesPonts) {
+    if (!o.c.some(p => p[0] > b.xmin && p[0] < b.xmax && p[1] > b.ymin && p[1] < b.ymax)) continue;
+    // axe rééchantillonné tous les mètres, prolongé de 2,5 m à chaque bout pour s'ancrer dans le talus ou le bâtiment
+    const c = o.c.slice(), prolonger = (A, B) => { const l = Math.hypot(A[0] - B[0], A[1] - B[1]) || 1; return [A[0] + (A[0] - B[0]) / l * 2.5, A[1] + (A[1] - B[1]) / l * 2.5]; };
+    c.unshift(prolonger(c[0], c[1])); c.push(prolonger(c[c.length - 1], c[c.length - 2]));
+    const axe = [];
+    for (let i = 1; i < c.length; i++) { const l = Math.hypot(c[i][0] - c[i - 1][0], c[i][1] - c[i - 1][1]), nb = Math.max(1, Math.round(l)); for (let k = i === 1 ? 0 : 1; k <= nb; k++) axe.push([c[i - 1][0] + (c[i][0] - c[i - 1][0]) * k / nb, c[i - 1][1] + (c[i][1] - c[i - 1][1]) * k / nb]); }
+    const hs = axe.map(dessus);
+    if (hs.some(v => v === null) || axe.length < 4) continue;
+    const yA = Math.max(...hs.slice(0, 4)), yB = Math.max(...hs.slice(-4)), N = axe.length - 1;
+    const pieton = o.sorte === 'footway', demi = (pieton || o.sorte === 'path' || o.sorte === 'steps' ? 2.4 : o.sorte === 'track' ? 3.5 : 6.5) / 2;
+    const P = axe.map((p, i) => {
+      const a = axe[Math.max(0, i - 1)], d = axe[Math.min(N, i + 1)], l = Math.hypot(d[0] - a[0], d[1] - a[1]) || 1, nx = -(d[1] - a[1]) / l, ny = (d[0] - a[0]) / l;
+      return { p, nx, ny, y: Math.max(yA + (yB - yA) * i / N, terrain(p) + 0.2) };
+    });
+    const bord = (q, cote, dy) => [q.p[0] + q.nx * cote, q.p[1] + q.ny * cote, q.y + dy];
+    const dalle = (haut, epais, large, col, colDessous) => {                 // ruban épais le long de l'axe
+      for (let i = 0; i < N; i++) {
+        const u = P[i], v = P[i + 1];
+        quad(bord(u, -large, haut), bord(v, -large, haut), bord(v, large, haut), bord(u, large, haut), col);
+        quad(bord(u, -large, haut - epais), bord(v, -large, haut - epais), bord(v, large, haut - epais), bord(u, large, haut - epais), colDessous);
+        for (const k of [-large, large]) quad(bord(u, k, haut - epais), bord(v, k, haut - epais), bord(v, k, haut), bord(u, k, haut), colDessous);
+      }
+    };
+    const bois = [0.33, 0.24, 0.17], sombre = [0.2, 0.17, 0.15], tole = [0.5, 0.53, 0.56];
+    dalle(0, 0.4, demi, pieton ? bois : [0.36, 0.36, 0.37], sombre);                                       // tablier
+    for (let i = 0; i < N; i++) for (const k of [-demi, demi]) quad(bord(P[i], k, 0), bord(P[i + 1], k, 0), bord(P[i + 1], k, 1.1), bord(P[i], k, 1.1), bois);   // garde-corps
+    if (pieton) {
+      dalle(2.75, 0.15, demi + 0.3, tole, sombre);                                                         // toit
+      for (let i = 0; i < N; i += 3) for (const k of [-demi, demi]) quad(bord(P[i], k - 0.07, 1.1), bord(P[i], k + 0.07, 1.1), bord(P[i], k + 0.07, 2.6), bord(P[i], k - 0.07, 2.6), sombre);   // poteaux
+    }
+  }
+  if (!op.length) return;
+  if (!bati) { bati = new THREE.Group(); m.add(bati); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(op, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(oc, 3));
+  bati.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
 }
 async function batirBlocs(m) {
   if (!donneesBati) { try { donneesBati = (await (await fetch('batiments.json')).json()).objets || []; } catch (_) { donneesBati = null; return; } }
@@ -448,6 +510,7 @@ async function batirBlocs(m) {
     for (const t of tri) for (const i of t) { tp.push(P[i][0], haut, P[i][1]); tu.push((c[i][0] - b.xmin) / L, (c[i][1] - b.ymin) / H); }
   }
   poser(mp, mc, mu, tp, tu, m);
+  batirPonts(m);
 }
 elBati.addEventListener('change', batir);
 

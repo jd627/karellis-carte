@@ -339,6 +339,39 @@ function batimentsLidar() {
   })().finally(() => { attenteLidar = null; });
   return attenteLidar;
 }
+// Ponts et passerelles d'OpenStreetMap (voies portant bridge=*), pour la vue 3D : le relevé LiDAR ne les contient pas.
+// Téléchargés une fois sur l'étendue du domaine, gardés dans ponts.json (longitude, latitude). © les contributeurs d'OpenStreetMap, ODbL.
+let attentePonts = null;
+function ponts() {
+  const fichier = path.join(DONNEES, 'ponts.json');
+  if (fs.existsSync(fichier)) return fs.promises.readFile(fichier);
+  if (!attentePonts) attentePonts = (async () => {
+    const requete = '[out:json][timeout:60];way["highway"]["bridge"](45.175,6.35,45.26,6.46);out tags geom;';
+    let rep = null;
+    for (const hote of ['overpass-api.de', 'overpass.kumi.systems', 'overpass.private.coffee']) {          // plusieurs serveurs : le premier est souvent saturé
+      try {
+        const r = await fetch(`https://${hote}/api/interpreter`, { method: 'POST', headers: { 'User-Agent': 'carte-locale/1.0', 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(requete), signal: AbortSignal.timeout(40000) });
+        if (r.ok) { rep = await r.json(); if (rep && rep.elements) break; rep = null; }
+      } catch (_) { rep = null; }
+    }
+    if (!rep) throw new Error('Overpass indisponible');
+    const voies = rep.elements.filter(e => e.geometry && e.tags.bridge !== 'no').map(e => ({ sorte: e.tags.highway, c: e.geometry.map(p => [p.lon, p.lat]) }));
+    // les tronçons qui se suivent forment un seul ouvrage
+    for (let fusion = true; fusion;) {
+      fusion = false;
+      for (let i = 0; i < voies.length && !fusion; i++) for (let j = 0; j < voies.length && !fusion; j++) {
+        if (i === j || voies[i].sorte !== voies[j].sorte) continue;
+        const a = voies[i].c, b = voies[j].c, fin = a[a.length - 1];
+        if (fin[0] === b[0][0] && fin[1] === b[0][1]) { voies[i].c = a.concat(b.slice(1)); voies.splice(j, 1); fusion = true; }
+        else if (fin[0] === b[b.length - 1][0] && fin[1] === b[b.length - 1][1]) { voies[i].c = a.concat(b.slice(0, -1).reverse()); voies.splice(j, 1); fusion = true; }
+      }
+    }
+    const d = JSON.stringify({ date: new Date().toISOString().slice(0, 10), source: 'OpenStreetMap (ODbL)', objets: voies });
+    fs.writeFileSync(fichier, d);
+    return d;
+  })().finally(() => { attentePonts = null; });
+  return attentePonts;
+}
 function envoyerFichier(res, base, rel, cache) {
   const f = path.normalize(path.join(base, rel));
   if (!f.startsWith(base + path.sep)) { res.writeHead(403); return res.end(); }
@@ -576,6 +609,8 @@ http.createServer((req, res) => {
       e => json(res, 500, { erreur: e.message }));
   }
   if (chemin === '/batiments-lidar.bin') return batimentsLidar().then(d => { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'gzip', 'Cache-Control': 'no-cache' }); res.end(require('zlib').gzipSync(d)); },
+    e => json(res, 502, { erreur: e.message }));
+  if (chemin === '/ponts.json') return ponts().then(d => { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' }); res.end(d); },
     e => json(res, 502, { erreur: e.message }));
   if (chemin === '/batiments.json') return batiments().then(d => { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' }); res.end(d); },
     e => json(res, 502, { erreur: e.message }));

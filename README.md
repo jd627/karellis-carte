@@ -60,7 +60,10 @@ dessins et calques sont conservés. Une copie de développement (dépôt git) se
   gradins et pentes de toit viennent du relevé LiDAR HD de l'IGN (mailles de 50 cm, Licence Ouverte Etalab), téléchargé une
   fois puis gardé dans `donnees/batiments-lidar.bin` (supprimer ce fichier pour le retélécharger). Toits habillés de la photo
   aérienne, façades en bardage bois avec fenêtres (texture dessinée, la même pour tous les bâtiments). Les bâtiments
-  portent leur ombre sur le terrain dans le panneau « Ombres », sur la carte comme en 3D. Sans ce relevé, blocs à hauteur unique d'après la BD TOPO (`donnees/batiments.json`).
+  portent leur ombre sur le terrain dans le panneau « Ombres », sur la carte comme en 3D.
+  Les toits sont lissés sans effacer les décrochements, davantage sur le toit en vague du Forum (zone `TOITS_COURBES` de
+  `public/vue3d.js`). Les ponts et passerelles viennent d'OpenStreetMap (`donnees/ponts.json`, téléchargé une fois) : tablier
+  tendu entre les deux appuis, garde-corps, et toit pour les passerelles piétonnes. Sans ce relevé, blocs à hauteur unique d'après la BD TOPO (`donnees/batiments.json`).
 
 Les distances et surfaces « horizontales » sont calculées en plan dans le Lambert 93 (comme sur un plan de géomètre).
 Les valeurs « suivant le terrain » tiennent compte du relief grâce au MNT 1 m.
