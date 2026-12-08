@@ -65,7 +65,7 @@ const AIDES = {
   note: 'Cliquez à l\'endroit où poser une note, puis saisissez son texte.',
   dessin: 'Dessin libre : choisissez la forme, la couleur et l\'épaisseur ci-dessous. Ligne et polygone : un clic par point, double-clic ou Entrée pour terminer. Main levée : maintenez le bouton enfoncé et tracez.',
   sig: 'Cliquez sur la carte pour placer l\'objet. Ligne ou surface : un clic par point, double-clic ou Entrée pour terminer, Échap pour annuler.',
-  visi: 'Cliquez pour placer l\'observateur : les zones visibles depuis ce point s\'affichent (réglages dans l\'onglet Calques).'
+  visi: 'Cliquez pour placer l\'observateur : les zones visibles depuis ce point s\'affichent (réglages dans l\'onglet Calques). Recliquez sur « Visibilité » pour l\'arrêter.'
 };
 let mode = 'point';
 let encours = null;          // { type, pts:[[x,y]], couche, guide, stats }
@@ -87,7 +87,11 @@ function choisirMode(m) {
   reglerGlisser();
   afficher();
 }
-document.querySelectorAll('#outils button[data-mode]').forEach(b => b.onclick = () => choisirMode(b.dataset.mode));
+document.querySelectorAll('#outils button[data-mode]').forEach(b => b.onclick = () => {
+  // un second clic sur « Visibilité » l'arrête : le calque et l'observateur disparaissent, on revient aux coordonnées
+  if (b.dataset.mode === 'visi' && mode === 'visi') { window.analyses.arreterVisibilite(); return choisirMode('point'); }
+  choisirMode(b.dataset.mode);
+});
 document.getElementById('toutEffacer').onclick = () => {
   if ((mesures.length || notes.length || dessins.length) && !confirm('Supprimer toutes les mesures, toutes les notes et tous les dessins enregistrés ?')) return;
   annuler(); mesures.forEach(m => { nettoyerAnalyses(m); fermerTerr(m); }); mesures.length = 0; notes.length = 0; dessins.length = 0; calque.clearLayers(); carte.closePopup(); sauvegarder(); afficher();

@@ -241,7 +241,9 @@
       document.getElementById('anaHauteur').onchange = e => { A.hauteurObs = Math.max(0, +e.target.value || 0); planifier(0); };
     } else elOptions.innerHTML = '';
   }
-  elChoix.onchange = () => { A.cle = elChoix.value; options(); planifier(0); };
+  // le repère de l'observateur n'est affiché que pendant l'analyse de visibilité
+  const repereObs = () => { if (!A.marqueur) return; if (A.cle === 'visi') A.marqueur.addTo(carte); else carte.removeLayer(A.marqueur); };
+  elChoix.onchange = () => { A.cle = elChoix.value; repereObs(); options(); planifier(0); document.dispatchEvent(new Event('mesures')); };
   elOpacite.oninput = () => { if (A.couche) A.couche.setOpacity(+elOpacite.value); document.dispatchEvent(new Event('calques')); };
   carte.on('moveend', () => { if (A.cle) planifier(250); });
   document.addEventListener('soleil', () => { if (A.cle === 'instant' || A.cle === 'heures' || A.cle === 'energie') planifier(A.cle === 'instant' ? 200 : 500); });
@@ -276,8 +278,16 @@
       if (!A.marqueur) A.marqueur = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 2.5, fillColor: '#12b886', fillOpacity: 1, interactive: false }).bindTooltip('Observateur', { permanent: true, direction: 'top', offset: [0, -8], className: 'etiquette' }).addTo(carte);
       else A.marqueur.setLatLng(ll);
       if (A.cle !== 'visi') { elChoix.value = 'visi'; A.cle = 'visi'; options(); }
+      repereObs();
       document.querySelector('#onglets button[data-onglet="Calques"]').click();
       planifier(0);
+    },
+    // Arrête l'analyse de visibilité : retire le calque, l'observateur et son repère
+    arreterVisibilite() {
+      A.observateur = null;
+      if (A.marqueur) { carte.removeLayer(A.marqueur); A.marqueur = null; }
+      if (A.cle === 'visi') { elChoix.value = ''; A.cle = ''; options(); planifier(0); }
+      document.dispatchEvent(new Event('mesures'));
     },
     // Pour la vue 3D : image des analyses actives (calque d'analyse + plans des altitudes) sur l'emprise b
     async composer(b) {
