@@ -457,6 +457,7 @@ async function batir() {
     }
   }
   poser(lots, tp, tu, m);
+  batirAmenagements(m);
   batirPonts(m);
 }
 // Ponts et passerelles (OpenStreetMap, fichier ponts.json) : un tablier tendu entre les deux appuis, à la hauteur du terrain
@@ -510,6 +511,34 @@ async function batirPonts(m) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(op, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(oc, 3));
   bati.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
 }
+// Aménagements absents de la photo (voir amenagements.js) : une plage horizontale posée à la hauteur moyenne du terrain, avec ses
+// bords jusqu'au sol, et des bassins d'eau légèrement en creux.
+function batirAmenagements(m) {
+  if (m !== maillage || !elBati.checked || !window.amenagements) return;
+  const b = grille.b, op = [], oc = [];
+  const terrain = p => { const s = hauteurSol(p[0] - centre.x, centre.y - p[1]); return s === null ? null : s / m.scale.y; };
+  const tri = (pts, y, col) => { for (const p of pts) { op.push(p[0] - centre.x, y, centre.y - p[1]); oc.push(col[0], col[1], col[2]); } };
+  const bord = (poly, y0, y1, col) => { for (let i = 0; i < poly.length; i++) { const A = poly[i], B = poly[(i + 1) % poly.length]; for (const [p, y] of [[A, y0], [B, y0], [B, y1], [A, y0], [B, y1], [A, y1]]) { op.push(p[0] - centre.x, y, centre.y - p[1]); oc.push(col[0] * 0.8, col[1] * 0.8, col[2] * 0.8); } } };
+  for (const a of window.amenagements) {
+    if (!a.plage.every(p => p[0] > b.xmin && p[0] < b.xmax && p[1] > b.ymin && p[1] < b.ymax)) continue;
+    const sols = [];
+    for (let i = 0; i < a.plage.length; i++) { const A = a.plage[i], B = a.plage[(i + 1) % a.plage.length]; for (let k = 0; k < 8; k++) sols.push(terrain([A[0] + (B[0] - A[0]) * k / 8, A[1] + (B[1] - A[1]) * k / 8])); }
+    if (sols.some(v => v === null)) continue;
+    const y = sols.reduce((s, v) => s + v, 0) / sols.length + 0.4, bas = Math.min(...sols) - 0.5, v2 = pts => pts.map(p => new THREE.Vector2(p[0], p[1]));
+    const tous = a.plage.concat(...a.bassins);
+    for (const t of THREE.ShapeUtils.triangulateShape(v2(a.plage), a.bassins.map(v2))) tri(t.map(i => tous[i]), y, [0.72, 0.72, 0.69]);      // plage percée des bassins
+    bord(a.plage, bas, y, [0.6, 0.6, 0.58]);
+    for (const bassin of a.bassins) {
+      for (const t of THREE.ShapeUtils.triangulateShape(v2(bassin), [])) tri(t.map(i => bassin[i]), y - 0.25, [0.1, 0.42, 0.75]);          // eau
+      bord(bassin, y - 0.25, y, [0.75, 0.85, 0.9]);
+    }
+  }
+  if (!op.length) return;
+  if (!bati) { bati = new THREE.Group(); m.add(bati); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(op, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(oc, 3));
+  bati.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+}
 async function batirBlocs(m) {
   if (!donneesBati) { try { donneesBati = (await (await fetch('batiments.json')).json()).objets || []; } catch (_) { donneesBati = null; return; } }
   if (m !== maillage || !elBati.checked || bati) return;
@@ -539,6 +568,7 @@ async function batirBlocs(m) {
     for (const t of tri) for (const i of t) { tp.push(P[i][0], haut, P[i][1]); tu.push((c[i][0] - b.xmin) / L, (c[i][1] - b.ymin) / H); }
   }
   poser(lots, tp, tu, m);
+  batirAmenagements(m);
   batirPonts(m);
 }
 elBati.addEventListener('change', batir);
