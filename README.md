@@ -61,6 +61,7 @@ dessins et calques sont conservés. Une copie de développement (dépôt git) se
   fois puis gardé dans `donnees/batiments-lidar.bin` (supprimer ce fichier pour le retélécharger). Toits habillés de la photo
   aérienne, façades en bardage bois avec fenêtres (texture dessinée, la même pour tous les bâtiments). Les bâtiments
   portent leur ombre sur le terrain dans le panneau « Ombres », sur la carte comme en 3D.
+  Un bâtiment peut avoir sa propre façade (liste `STYLES` de `public/vue3d.js` : le Kocoon est en bois blond avec attique gris).
   Les toits sont lissés sans effacer les décrochements, davantage sur le toit en vague du Forum (zone `TOITS_COURBES` de
   `public/vue3d.js`). Les ponts et passerelles viennent d'OpenStreetMap (`donnees/ponts.json`, téléchargé une fois) : tablier
   tendu entre les deux appuis, garde-corps, et toit pour les passerelles piétonnes. Sans ce relevé, blocs à hauteur unique d'après la BD TOPO (`donnees/batiments.json`).
