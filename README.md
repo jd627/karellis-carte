@@ -51,6 +51,8 @@ dessins et calques sont conservés. Une copie de développement (dépôt git) se
   Ctrl + glisser) pour pivoter et incliner, molette pour zoomer sur le pointeur, double-clic pour recentrer ; boussole
   et boutons à droite, flèches / Q E / + − au clavier ; curseur « Relief × » pour accentuer les pentes. Zoomer sur la carte avant
   d'ouvrir la vue donne un relief plus détaillé.
+  En approchant du bord, la zone voisine est chargée automatiquement (même taille, vue conservée) : on parcourt tout le
+  domaine sans revenir à la carte. Dézoomer la carte avant d'ouvrir la vue donne une zone plus grande.
   Rendu : relief jusqu'à 1 000 points de côté (maille de 1 m quand la zone fait moins d'1 km), ciel et brume légère,
   socle sous le bord de la zone, et « Ombrage du relief » (case à cocher) qui éclaircit les versants tournés vers la
   lumière — vers le soleil choisi quand les ombres sont affichées. Plus la zone ouverte est petite, plus l'image est nette.

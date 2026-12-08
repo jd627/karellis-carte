@@ -17,6 +17,7 @@ const nf = (v, d) => v.toLocaleString('fr-FR', { minimumFractionDigits: d, maxim
 let rendu, scene, camera, controles, maillage, zBase = 0, centre = null, vueInitiale = null, demande = 0;
 let grille = null;            // { b, cols, rows, pas, z } : pour connaître la hauteur du sol sans lancer de rayon
 let portee = 1, anim = null, boucle = 0;
+let enMain = false, enCharge = false, prochainEssai = 0;      // déplacement de la zone affichée (voir deplacerZone)
 const INCL_MAX = Math.PI / 2 - 0.04;      // ne pas passer sous l'horizon
 const N_GRILLE = 1000;                    // nœuds du relief sur le grand côté (le MNT est à 1 m : au-delà d'1 km de large il est allégé)
 const HORIZON = 0xe6eef5;
@@ -52,7 +53,8 @@ function initialiser() {
   controles.enableDamping = true; controles.dampingFactor = 0.12;
   controles.rotateSpeed = 0.6; controles.zoomSpeed = 1.3;
   controles.maxPolarAngle = INCL_MAX;
-  controles.addEventListener('start', () => { anim = null; });
+  controles.addEventListener('start', () => { anim = null; enMain = true; });
+  controles.addEventListener('end', () => { enMain = false; });
   window.addEventListener('resize', redimensionner);
   rendu.domElement.addEventListener('pointermove', survol);
   rendu.domElement.addEventListener('dblclick', e => window.outils.etat().encours ? window.outils.terminer() : recentrerSur(e));
@@ -121,6 +123,7 @@ function image() {
   const cx = Math.min(L / 2, Math.max(-L / 2, t.x)), cz = Math.min(H / 2, Math.max(-H / 2, t.z));
   if (cx !== t.x || cz !== t.z) { camera.position.x += cx - t.x; camera.position.z += cz - t.z; t.x = cx; t.z = cz; }
   const h = hauteurSol(t.x, t.z);
+  if (!enCharge && !enMain && !anim && (Math.abs(t.x) > L * 0.3 || Math.abs(t.z) > H * 0.3) && performance.now() > prochainEssai) deplacerZone();
   if (h !== null && !anim) { const dy = (h - t.y) * 0.2; t.y += dy; camera.position.y += dy; }
   // la caméra ne traverse pas le terrain
   const hc = hauteurSol(camera.position.x, camera.position.z);
@@ -186,7 +189,29 @@ async function ouvrir() {
   } catch (e) { elEtat.textContent = 'Vue 3D impossible : ' + e.message; }
 }
 
-function construire(b, cols, rows, pas, z, tex) {
+// Quand on s'approche du bord, la zone affichée est rechargée autour du point visé : on peut ainsi parcourir tout le domaine
+// sans revenir à la carte. La vue (direction, inclinaison, distance) est conservée.
+async function deplacerZone() {
+  const b0 = emprise3d, O = window.ORTHO, L = b0.xmax - b0.xmin, H = b0.ymax - b0.ymin, p = versL93(controles.target);
+  const xmin = Math.max(O.xOuest, Math.min(O.xOuest + O.largeur * O.res - L, p[0] - L / 2));
+  const ymin = Math.max(O.yNord - O.hauteur * O.res, Math.min(O.yNord - H, p[1] - H / 2));
+  prochainEssai = performance.now() + 1500;
+  if (Math.abs(xmin - b0.xmin) < L * 0.1 && Math.abs(ymin - b0.ymin) < H * 0.1) return;      // déjà au bord de l'orthophoto
+  const b = { xmin, ymin, xmax: xmin + L, ymax: ymin + H }, moi = ++demande;
+  enCharge = true; elEtat.style.display = ''; elEtat.textContent = 'Chargement de la zone voisine…';
+  try {
+    const [rep, tex] = await Promise.all([fetch(`api/relief?xmin=${b.xmin}&ymin=${b.ymin}&xmax=${b.xmax}&ymax=${b.ymax}&n=${N_GRILLE}`), texture(b)]);
+    if (!rep.ok) throw new Error('serveur ' + rep.status);
+    const cols = +rep.headers.get('X-Cols'), rows = +rep.headers.get('X-Rows'), pas = +rep.headers.get('X-Pas');
+    const z = new Float32Array(await rep.arrayBuffer());
+    if (moi !== demande || !maillage) { tex.dispose(); return; }
+    if (!z.some(v => v === v)) { tex.dispose(); return; }                                   // rien au-delà : hors du MNT
+    const e = etat(), garder = { cible: versL93(e.cible), az: e.az, incl: e.incl, dist: e.dist };
+    vider(); construire(b, cols, rows, pas, z, tex, garder);
+  } catch (_) {} finally { enCharge = false; if (moi === demande) elEtat.style.display = 'none'; }
+}
+
+function construire(b, cols, rows, pas, z, tex, garder) {
   let zmin = Infinity, zmax = -Infinity;
   for (const v of z) if (!Number.isNaN(v)) { if (v < zmin) zmin = v; if (v > zmax) zmax = v; }
   if (zmin === Infinity) throw new Error('aucune altitude disponible sur cette zone (hors MNT)');
@@ -251,7 +276,12 @@ function construire(b, cols, rows, pas, z, tex) {
   ciel.scale.setScalar(portee * 10);
   const sol = hauteurSol(0, 0);
   vueInitiale = { cible: new THREE.Vector3(0, sol === null ? (zmax - zmin) / 2 : sol, 0), az: 0, incl: 50 * Math.PI / 180, dist: portee * 0.95 };
-  anim = null; appliquer(vueInitiale); controles.update();
+  anim = null;
+  if (garder) {
+    const x = garder.cible[0] - centre.x, zz = centre.y - garder.cible[1], hs = hauteurSol(x, zz);
+    appliquer({ cible: new THREE.Vector3(x, hs === null ? vueInitiale.cible.y : hs, zz), az: garder.az, incl: garder.incl, dist: garder.dist });
+  } else appliquer(vueInitiale);
+  controles.update();
   aRedessiner = true;
   habiller();
   eclairer();
