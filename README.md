@@ -54,6 +54,9 @@ dessins et calques sont conservés. Une copie de développement (dépôt git) se
   Rendu : relief jusqu'à 1 000 points de côté (maille de 1 m quand la zone fait moins d'1 km), ciel et brume légère,
   socle sous le bord de la zone, et « Ombrage du relief » (case à cocher) qui éclaircit les versants tournés vers la
   lumière — vers le soleil choisi quand les ombres sont affichées. Plus la zone ouverte est petite, plus l'image est nette.
+  Les immeubles et les maisons sont dessinés en volume (case « Bâtiments ») : emprises et hauteurs de la BD TOPO de l'IGN
+  (Licence Ouverte Etalab), téléchargées une fois puis gardées dans `donnees/batiments.json` (supprimer ce fichier pour
+  les retélécharger). Toits plats habillés de la photo aérienne, façades unies.
 
 Les distances et surfaces « horizontales » sont calculées en plan dans le Lambert 93 (comme sur un plan de géomètre).
 Les valeurs « suivant le terrain » tiennent compte du relief grâce au MNT 1 m.

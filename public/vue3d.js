@@ -255,8 +255,54 @@ function construire(b, cols, rows, pas, z, tex) {
   aRedessiner = true;
   habiller();
   eclairer();
+  batir();
   ombres3D();
 }
+
+// ---------- Bâtiments en volume ----------
+// Emprises et hauteurs de la BD TOPO (fichier batiments.json fourni par le serveur). Les murs partent du point le plus bas du
+// terrain sous le bâtiment ; le toit, plat, est à la hauteur indiquée au-dessus du terrain moyen et reprend la photo aérienne.
+let bati = null, donneesBati = null;
+const elBati = document.getElementById('v3dBati');
+async function batir() {
+  if (bati) { bati.parent && bati.parent.remove(bati); bati.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); }); bati = null; }
+  if (!maillage || !elBati.checked) return;
+  const m = maillage;
+  if (!donneesBati) { try { donneesBati = (await (await fetch('batiments.json')).json()).objets || []; } catch (_) { donneesBati = null; return; } }
+  if (m !== maillage || !elBati.checked || bati) return;
+  const g = grille, b = g.b, L = b.xmax - b.xmin, H = b.ymax - b.ymin;
+  const sol = p => { const h = hauteurSol(p[0] - centre.x, centre.y - p[1]); return h === null ? null : h / m.scale.y; };   // mètres au-dessus du point bas
+  const mp = [], mc = [], tp = [], tu = [];
+  const lx = Math.sin(155 * Math.PI / 180), lz = -Math.cos(155 * Math.PI / 180);        // même lumière que l'ombrage du relief
+  for (const o of donneesBati) {
+    let c = o.c;
+    if (c.length > 3 && c[0][0] === c[c.length - 1][0] && c[0][1] === c[c.length - 1][1]) c = c.slice(0, -1);
+    if (c.length < 3 || !c.some(p => p[0] > b.xmin && p[0] < b.xmax && p[1] > b.ymin && p[1] < b.ymax)) continue;
+    const zs = c.map(sol);
+    if (zs.some(v => v === null)) continue;
+    const bas = Math.min(...zs) - 0.5, haut = zs.reduce((s, v) => s + v, 0) / zs.length + o.h;
+    const P = c.map(p => [p[0] - centre.x, centre.y - p[1]]);
+    for (let i = 0; i < P.length; i++) {                                                 // murs
+      const A = P[i], B = P[(i + 1) % P.length], dx = B[0] - A[0], dz = B[1] - A[1], l = Math.hypot(dx, dz);
+      if (l < 0.05) continue;
+      mp.push(A[0], bas, A[1], B[0], bas, B[1], B[0], haut, B[1], A[0], bas, A[1], B[0], haut, B[1], A[0], haut, A[1]);
+      const f = 0.62 + 0.3 * Math.abs(dz * lx - dx * lz) / l;                            // façade plus claire face à la lumière (sens du contour inconnu)
+      for (const y of [0, 0, 1, 0, 1, 1]) { const k = f * (0.8 + 0.2 * y); mc.push(0.80 * k, 0.76 * k, 0.70 * k); }
+    }
+    const tri = THREE.ShapeUtils.triangulateShape(P.map(q => new THREE.Vector2(q[0], q[1])), []);
+    for (const t of tri) for (const i of t) { tp.push(P[i][0], haut, P[i][1]); tu.push((c[i][0] - b.xmin) / L, (c[i][1] - b.ymin) / H); }
+  }
+  if (!mp.length) return;
+  bati = new THREE.Group();
+  const gm = new THREE.BufferGeometry();
+  gm.setAttribute('position', new THREE.Float32BufferAttribute(mp, 3)); gm.setAttribute('color', new THREE.Float32BufferAttribute(mc, 3));
+  bati.add(new THREE.Mesh(gm, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+  const gt = new THREE.BufferGeometry();
+  gt.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3)); gt.setAttribute('uv', new THREE.Float32BufferAttribute(tu, 2));
+  bati.add(new THREE.Mesh(gt, new THREE.MeshBasicMaterial({ map: m.material.map, side: THREE.DoubleSide })));
+  m.add(bati);                                       // enfant du terrain : suit l'exagération du relief
+}
+elBati.addEventListener('change', batir);
 
 // Ombres portées selon la date et l'heure choisies dans le panneau « Ombres » (voir soleil.js)
 let emprise3d = null, jetonOmbres = 0;
@@ -303,6 +349,7 @@ document.addEventListener('soleil', ombres3D);
 function vider() {
   if (maillage) { scene.remove(maillage); maillage.geometry.dispose(); maillage.material.map.dispose(); maillage.material.dispose(); maillage = null; }
   if (habillage) { habillage.material.map.dispose(); habillage.material.dispose(); habillage = null; }
+  if (bati) { bati.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); }); bati = null; }
   if (socle) { socle.geometry.dispose(); socle.material.dispose(); socle = null; }
   ombre = null; vueInitiale = null; grille = null; anim = null;
   effacerTraces(); vider3(metier);

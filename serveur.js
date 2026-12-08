@@ -235,6 +235,36 @@ function ouvrirLocal(cible) {
   execFile(explorateur, [cible], () => {});
 }
 
+// Bâtiments de la BD TOPO de l'IGN (emprise au sol et hauteur), pour la vue 3D. Téléchargés une fois sur l'étendue du MNT
+// puis gardés dans le dossier des données (batiments.json ; le supprimer pour les retélécharger). Licence Ouverte Etalab.
+let attenteBatiments = null;
+function batiments() {
+  const fichier = path.join(DONNEES, 'batiments.json');
+  if (fs.existsSync(fichier)) return fs.promises.readFile(fichier);
+  if (!attenteBatiments) attenteBatiments = (async () => {
+    const bbox = [mnt.xOuest, mnt.yNord - mnt.nrows * mnt.pas, mnt.xOuest + mnt.ncols * mnt.pas, mnt.yNord].join(',');
+    const objets = [];
+    for (let debut = 0; ; debut += 5000) {
+      const r = await fetch('https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:batiment&SRSNAME=EPSG:2154' +
+        `&BBOX=${bbox},EPSG:2154&COUNT=5000&STARTINDEX=${debut}&OUTPUTFORMAT=application/json`, { headers: { 'User-Agent': 'carte-locale/1.0' } });
+      if (!r.ok) throw new Error('service IGN ' + r.status);
+      const lot = (await r.json()).features || [];
+      for (const f of lot) {
+        const p = f.properties || {}, g = f.geometry;
+        if (!g || p.etat_de_l_objet === 'En projet') continue;
+        for (const poly of (g.type === 'MultiPolygon' ? g.coordinates : g.type === 'Polygon' ? [g.coordinates] : [])) {
+          const c = poly[0].map(q => [Math.round(q[0] * 10) / 10, Math.round(q[1] * 10) / 10]);
+          if (c.length > 3) objets.push({ h: p.hauteur > 0 ? p.hauteur : 4, nature: p.nature || '', usage: p.usage_1 || '', c });
+        }
+      }
+      if (lot.length < 5000) break;
+    }
+    const d = JSON.stringify({ date: new Date().toISOString().slice(0, 10), source: 'IGN BD TOPO (Licence Ouverte Etalab 2.0)', objets });
+    fs.writeFileSync(fichier, d);
+    return d;
+  })().finally(() => { attenteBatiments = null; });
+  return attenteBatiments;
+}
 function envoyerFichier(res, base, rel, cache) {
   const f = path.normalize(path.join(base, rel));
   if (!f.startsWith(base + path.sep)) { res.writeHead(403); return res.end(); }
@@ -470,6 +500,8 @@ http.createServer((req, res) => {
     return maj.installer().then(r => { json(res, 200, r); setTimeout(() => process.exit(75), 400); },      // code 75 : le lanceur redémarre le serveur
       e => json(res, 500, { erreur: e.message }));
   }
+  if (chemin === '/batiments.json') return batiments().then(d => { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' }); res.end(d); },
+    e => json(res, 502, { erreur: e.message }));
   if (chemin === '/pistes.json' || chemin === '/chemins.json') return envoyerFichier(res, DONNEES, chemin.slice(1), 'no-cache');
   if (chemin.startsWith('/tuiles/')) return envoyerFichier(res, TUILES, chemin.slice(8), 'public, max-age=86400');
   envoyerFichier(res, PUBLIC, chemin === '/' ? 'index.html' : chemin.slice(1), 'no-cache');
